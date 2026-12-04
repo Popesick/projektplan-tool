@@ -261,24 +261,27 @@ function applySchedule(p) {
 function DEFAULT() {
   const R = (name, start, end, kind, color, bold) => ({id:uid(), name, start, end, kind, color, bold, dep:"", lag:0, cond:"always", result:"open"});
   const r = [
-    R("Kick-off (mind. 80 % der WTMs)", "2026-12-07", "2026-12-18", "bar", "grau", false),
-    R("USU/Sprinklr-Anbindung Prod.", "2026-12-07", "2026-12-11", "bar", "grau", false),
-    R("Test Gateway-Fix", "2026-12-14", "2026-12-18", "bar", "orange", false),
-    R("Go/No-Go Gateway", "2026-12-18", "2026-12-18", "milestone", "orange", true),
-    R("Nutzungsreport fertigstellen", "2026-12-07", "2027-01-15", "bar", "grau", false),
-    R("Löschregel mit WTMs", "2027-01-04", "2027-01-15", "bar", "grau", false),
-    R("Struktur: Pre-/Postpaid trennen", "2026-12-21", "2027-01-29", "bar", "grau", false),
-    R("Duplikate und Altbestand löschen", "2027-01-18", "2027-01-29", "bar", "grau", false),
-    R("Bereinigter Bestand in Sikas", "2027-01-29", "2027-01-29", "milestone", "blau", true),
-    R("Inhaltliche Optimierung", "2027-02-01", "2027-04-30", "bar", "grau", false)
+    R("Projektstart und Kick-off", "2027-01-11", "2027-01-22", "bar", "grau", false),
+    R("Anforderungen erheben", "2027-01-11", "2027-01-29", "bar", "grau", false),
+    R("Prototyp bauen", "2027-02-01", "2027-02-12", "bar", "grau", false),
+    R("Nutzertest Prototyp", "2027-02-15", "2027-02-19", "bar", "orange", false),
+    R("Go/No-Go Entwicklung", "2027-02-19", "2027-02-19", "milestone", "orange", true),
+    R("Entwicklung Kundenportal", "2027-02-22", "2027-04-30", "bar", "grau", false),
+    R("Alternative: Standardlösung einkaufen", "2027-02-22", "2027-03-26", "bar", "blau", false),
+    R("Datenmigration vorbereiten", "2027-03-01", "2027-04-09", "bar", "grau", false),
+    R("Betriebsurlaub Ostern", "2027-03-29", "2027-04-09", "absence", "rot", false),
+    R("Entwicklung abgeschlossen", "2027-04-30", "2027-04-30", "milestone", "blau", true),
+    R("Abnahmetest und Schulung", "2027-05-03", "2027-05-21", "bar", "grau", false),
+    R("Livegang", "2027-05-21", "2027-05-21", "milestone", "blau", true),
+    R("Hypercare", "2027-05-24", "2027-06-18", "bar", "grau", false)
   ];
   const link = (i, j, cond) => { r[i].dep = r[j].id; r[i].cond = cond || "always";
     r[i].dur = r[i].kind === "milestone" ? 1 : countDur(parse(r[i].start), parse(r[i].end), true); };
-  link(2, 1); link(3, 2); link(6, 3, "go"); link(8, 6); link(9, 8);
-  r[3].result = "go";
-  return { title: "Bereinigter Bestand Ende Januar in Sikas, falls der Gateway-Test gelingt",
-    subtitle: "Projektplan Textbausteine, Dezember 2026 bis April 2027 (Stand 04.12.2026)",
-    width: 900, showDates: true, workdays: true, hideInactive: false, rows: r, markers: [{date:"2027-01-29", label:""}] };
+  link(2, 1); link(3, 2); link(4, 3); link(5, 4, "go"); link(6, 4, "nogo"); link(9, 5); link(10, 9); link(11, 10); link(12, 11);
+  r[4].result = "go";
+  return { title: "Relaunch Kundenportal",
+    subtitle: "Fiktiver Beispielplan, Januar bis Juni 2027 (Stand 04.12.2026)",
+    width: 900, showDates: true, workdays: true, hideInactive: false, rows: r, markers: [{date:"2027-05-21", label:"Livegang"}] };
 }
 
 let plan = load() || DEFAULT();
@@ -301,7 +304,8 @@ function buildSVG(p) {
   const re = Date.UTC(d1.getUTCFullYear(), d1.getUTCMonth()+1, 1);
   const X = t => chartX + (t - rs) / (re - rs) * chartW;
 
-  const H = titleH + headH + rows.length * rowH + 12;
+  const mkLabel = p.markers.some(m => m.label && !isNaN(parse(m.date)));
+  const H = titleH + headH + rows.length * rowH + 12 + (mkLabel ? 18 : 0);
   const top = titleH + headH, bottom = top + rows.length * rowH;
   let o = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" font-family="${FONT}">`;
   o += `<rect width="${W}" height="${H}" fill="#fff"/>`;
@@ -351,12 +355,13 @@ function buildSVG(p) {
     const xe = a.x1, ye = a.cy, xs = b.x0 - 1, ys = b.cy, dir = ys > ye ? 1 : -1, stub = 9;
     const ia = rowIdx[x.dep], ib = rowIdx[r.id];
     let pts, pill;
+    const cnd = r.cond || "always", pw = cnd !== "always" ? ("bei " + COND_LABEL[cnd]).length * 5.6 + 12 : 0;
     if (xs - stub >= xe + stub) {
       let vx = xe + stub; for (let c = xe + stub; c <= xs - stub; c += 3) if (!blocked(c, ia, ib)) { vx = c; break; }
-      pts = [[xe,ye],[vx,ye],[vx,ys],[xs-5,ys]]; pill = [vx, (ye+ys)/2];
+      pts = [[xe,ye],[vx,ye],[vx,ys],[xs-5,ys]]; pill = (xs - 5 - vx) > pw + 14 ? [(vx + xs - 5)/2, ys] : [vx, (ye+ys)/2];
     } else {
       const ym = ye + dir*rowH/2;
-      pts = [[xe,ye],[xe+stub,ye],[xe+stub,ym],[xs-stub,ym],[xs-stub,ys],[xs-5,ys]]; pill = [(xe+xs)/2, ym];
+      pts = [[xe,ye],[xe+stub,ye],[xe+stub,ym],[xs-stub,ym],[xs-stub,ys],[xs-5,ys]]; pill = [xs - stub - pw/2 - 4, (ym + ys)/2];
     }
     const cond = r.cond || "always", op = x.active ? 1 : 0.35;
     o += `<path d="${rounded(pts)}" fill="none" stroke="#7b8494" stroke-width="1.3" stroke-linejoin="round" opacity="${op}"${cond!=="always"?' stroke-dasharray="4 3"':""}/>`;
@@ -390,7 +395,7 @@ function buildSVG(p) {
     const t = parse(m.date); if (isNaN(t)) return;
     const x = X(t + DAY/2);
     o += `<line x1="${x}" y1="${titleH+8}" x2="${x}" y2="${bottom}" stroke="#1a4f8f" stroke-width="1.5" stroke-dasharray="4 3"/>`;
-    if (m.label) o += `<text x="${x+4}" y="${titleH+20}" font-size="11" fill="#1a4f8f">${esc(m.label)}</text>`;
+    if (m.label) o += `<text x="${Math.min(Math.max(x, chartX + m.label.length*3), chartR - m.label.length*3)}" y="${bottom+15}" font-size="11" font-weight="600" fill="#1a4f8f" text-anchor="middle">${esc(m.label)}</text>`;
   });
   return o + "</svg>";
 }
