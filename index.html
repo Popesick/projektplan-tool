@@ -127,8 +127,19 @@
   .icon-btn:hover{background:#fee2e2;color:var(--danger)}
 
   /* Vorschau */
-  #preview{overflow:hidden;background:#fff;border:1px solid var(--line);border-radius:10px}
-  #preview svg{display:block;max-width:100%;height:auto}
+  #preview{overflow:auto;max-height:75vh;background:#fff;border:1px solid var(--line);border-radius:10px;overscroll-behavior:contain}
+  #preview svg{display:block;height:auto}
+  .ptools{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:-2px 0 10px;font-size:13px;color:var(--mute)}
+  .ptools .grow{flex:1}
+  .ptools select{padding:4px 8px;font-size:13px}
+  .zoom{display:inline-flex;background:#eceef2;border-radius:9px;padding:2px}
+  .zoom button{border:0;background:none;padding:4px 10px;border-radius:7px;color:#374151;font-size:13px;min-width:30px}
+  .zoom button:hover{background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.12)}
+  .pbtn{border:1px solid var(--line2);padding:4px 10px;font-size:13px}
+  #backdrop{position:fixed;inset:0;background:rgba(17,24,39,.55);z-index:39}
+  .sticky.exp{position:static!important}
+  .card.expanded{position:fixed;inset:14px;z-index:40;margin:0!important;display:flex;flex-direction:column;box-shadow:0 24px 70px rgba(0,0,0,.4)}
+  .card.expanded #preview{flex:1;max-height:none}
   .legend{display:flex;flex-wrap:wrap;gap:6px 16px;color:var(--mute);font-size:12px;margin-top:12px}
   .legend span{display:inline-flex;gap:6px;align-items:center}
   .legend i{display:inline-block;width:22px;height:10px;border-radius:5px;border:1.2px solid #b5b5b5;background:#efefef}
@@ -161,7 +172,9 @@
       <button id="bSvg"><svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 14c3-9 9-9 12 0"/><circle cx="3" cy="14" r="1.4"/><circle cx="15" cy="14" r="1.4"/><circle cx="9" cy="5.6" r="1.4"/></svg><span><b>SVG-Grafik</b><small>Skalierbar, scharf in Office</small></span></button>
     </div>
   </details>
+  <button class="btn" id="bFull" title="Vollbild"><svg id="fsIn" width="17" height="17" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4"/></svg><svg id="fsOut" hidden width="17" height="17" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2v4H2M14 6h-4V2M10 14v-4h4M2 10h4v4"/></svg></button>
 </header>
+<div id="backdrop" hidden></div>
 
 <main>
   <section>
@@ -199,8 +212,15 @@
   </section>
 
   <section class="sticky">
-    <div class="card">
+    <div class="card" id="prevCard">
       <h2>Vorschau</h2>
+      <div class="ptools">
+        <label>Format <select id="aspect">
+          <option value="auto">Automatisch</option><option value="16:9">16:9 · Breitbild</option><option value="9:16">9:16 · Hochformat</option><option value="4:3">4:3</option><option value="1:1">1:1 · Quadrat</option></select></label>
+        <span class="grow"></span>
+        <span class="zoom"><button id="zOut" title="Verkleinern (Strg + Mausrad)">−</button><button id="zVal" title="Einpassen">Einpassen</button><button id="zIn" title="Vergrößern (Strg + Mausrad)">+</button></span>
+        <button class="btn pbtn" id="bExpand" title="Vorschau groß darstellen – Bearbeiten bleibt möglich"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 2H14v4.5M6.5 14H2V9.5M14 2L9 7M2 14l5-5"/></svg><span id="expLbl">Vergrößern</span></button>
+      </div>
       <div id="preview"></div>
       <div class="legend">
         <span><i></i>Vorgang</span>
@@ -302,7 +322,7 @@ function DEFAULT() {
   r[4].result = "go";
   return { title: "Relaunch Kundenportal",
     subtitle: "Fiktiver Beispielplan, Januar bis Juni 2027 (Stand 04.12.2026)",
-    width: 900, showDates: true, workdays: true, hideInactive: false, weekBands: true, weekColor: "#2563eb", rows: r, markers: [{date:"2027-05-21", label:"Livegang"}] };
+    width: 900, showDates: true, workdays: true, hideInactive: false, aspect: "auto", weekBands: true, weekColor: "#2563eb", rows: r, markers: [{date:"2027-05-21", label:"Livegang"}] };
 }
 
 let plan = load() || DEFAULT();
@@ -316,8 +336,14 @@ function buildSVG(p, opt = {}) {
   const S = schedule(p);
   const rows = p.rows.filter(r => { const x = S.get(r.id); return !isNaN(x.start) && (!p.hideInactive || x.active); });
   const FONT = "Segoe UI, system-ui, Arial, sans-serif";
-  const titleH = (p.title || p.subtitle) ? 64 : 12, headH = 36, rowH = p.showDates ? 44 : 34;
-  const labelW = Math.round(W * 0.34), chartX = labelW + 18, chartR = W - 14, chartW = chartR - chartX;
+  const titleH = (p.title || p.subtitle) ? 64 : 12, headH = 36;
+  const mkLabel = p.markers.some(m => m.label && !isNaN(parse(m.date))), pad = 12 + (mkLabel ? 18 : 0), nR = rows.length;
+  const ratio = ({"16:9": 16/9, "9:16": 9/16, "4:3": 4/3, "1:1": 1})[p.aspect] || 0, minRow = p.showDates ? 40 : 30;
+  let LW = W, LH, rowH = p.showDates ? 44 : 34;   // LW/LH: logische Zeichenfläche (viewBox)
+  if (ratio) { LW = Math.max(W, Math.ceil(ratio * (titleH + headH + nR*minRow + pad))); LH = Math.round(LW / ratio);
+    rowH = Math.min(76, Math.max(minRow, (LH - titleH - headH - pad) / Math.max(1, nR))); }
+  else LH = titleH + headH + nR*rowH + pad;
+  const labelW = Math.round(LW * 0.34), chartX = labelW + 18, chartR = LW - 14, chartW = chartR - chartX;
 
   let tmin = Infinity, tmax = -Infinity;
   rows.forEach(r => { const x = S.get(r.id); tmin = Math.min(tmin, x.start); tmax = Math.max(tmax, x.end); });
@@ -328,25 +354,22 @@ function buildSVG(p, opt = {}) {
   const re = opt.axis ? opt.axis.re : Date.UTC(d1.getUTCFullYear(), d1.getUTCMonth()+1, 1);
   const X = t => chartX + (t - rs) / (re - rs) * chartW;
 
-  const mkLabel = p.markers.some(m => m.label && !isNaN(parse(m.date)));
-  const H = titleH + headH + rows.length * rowH + 12 + (mkLabel ? 18 : 0);
-  const top = titleH + headH, bottom = top + rows.length * rowH;
-  let o = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" font-family="${FONT}">`;
-  o += `<rect width="${W}" height="${H}" fill="#fff"/>`;
+  const H = LH, top = titleH + headH, bottom = ratio ? LH - pad : top + nR * rowH;
+  let o = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${Math.round(W * LH / LW)}" viewBox="0 0 ${LW} ${LH}" font-family="${FONT}">`;
+  o += `<rect width="${LW}" height="${LH}" fill="#fff"/>`;
   if (p.title)    o += `<text x="14" y="30" font-size="19" font-weight="700" fill="#1f2328">${esc(p.title)}</text>`;
   if (p.subtitle) o += `<text x="14" y="51" font-size="12.5" fill="#656d76">${esc(p.subtitle)}</text>`;
 
-  const top0 = titleH + headH, bot0 = top0 + rows.length * rowH;
   if (p.weekBands) { // jede zweite (gerade ISO-)Woche als unbeschriftetes, transparentes Band
     const t0 = rs - ((new Date(rs).getUTCDay() + 6) % 7) * DAY;
     for (let t = t0; t < re; t += 7*DAY) if (isoWeek(t) % 2 === 0) {
       const a = X(Math.max(t, rs)), b = X(Math.min(t + 7*DAY, re));
-      o += `<rect x="${a}" y="${titleH+8}" width="${b-a}" height="${bot0-titleH-8}" fill="${p.weekColor || "#2563eb"}" fill-opacity=".09"/>`; }
+      o += `<rect x="${a}" y="${titleH+8}" width="${b-a}" height="${bottom-titleH-8}" fill="${p.weekColor || "#2563eb"}" fill-opacity=".09"/>`; }
   }
   const months = [];
   for (let t = rs; t < re; ) { const d = new Date(t); months.push({t, label: MONTHS[d.getUTCMonth()]+" "+String(d.getUTCFullYear()).slice(2)});
     t = Date.UTC(d.getUTCFullYear(), d.getUTCMonth()+1, 1); }
-  const step = months.length > 14 ? 3 : months.length > 8 && W < 700 ? 2 : 1;
+  const step = months.length > 14 ? 3 : months.length > 8 && LW < 700 ? 2 : 1;
   months.forEach((m, i) => {
     const x0 = X(m.t), x1 = X(i+1 < months.length ? months[i+1].t : re);
     o += `<line x1="${x0}" y1="${titleH+8}" x2="${x0}" y2="${bottom}" stroke="#e1e4e8"/>`;
@@ -429,7 +452,7 @@ function buildSVG(p, opt = {}) {
     if (m.label) o += `<text x="${Math.min(Math.max(x, chartX + m.label.length*3), chartR - m.label.length*3)}" y="${bottom+15}" font-size="11" font-weight="600" fill="#1a4f8f" text-anchor="middle">${esc(m.label)}</text>`;
   });
   if (opt.interactive) {
-    lastView = {W, H, chartX, chartW, rs, re, top, rowH, ids: rows.map(r => r.id)};
+    lastView = {W: LW, H, chartX, chartW, rs, re, top, rowH, ids: rows.map(r => r.id)};
     const hit = (cls, id, part, x, y, w, h) => `<rect class="hit ${cls}" data-id="${id}" data-part="${part}" x="${x}" y="${y}" width="${Math.max(2, w)}" height="${h}"/>`;
     const span = (id, x0, x1, y, h) => { const ew = Math.min(8, (x1 - x0) / 3);
       return hit("body", id, "b", x0 + ew, y, x1 - x0 - 2*ew, h) + hit("edge", id, "l", x0 - 2, y, ew + 2, h) + hit("edge", id, "r", x1 - ew, y, ew + 2, h); };
@@ -446,8 +469,26 @@ function buildSVG(p, opt = {}) {
 
 /* ---------- UI ---------- */
 const $ = id => document.getElementById(id);
-let drag = null;
-function refresh() { applySchedule(plan); syncDependent(); updateDepOptions(); $("preview").innerHTML = buildSVG(plan, {interactive: true, axis: drag && drag.axis}); persist(); }
+let drag = null, zoom = "fit";
+const ZSTEPS = [.25, .33, .5, .67, .75, 1, 1.25, 1.5, 2, 3, 4];
+const isExpanded = () => $("prevCard").classList.contains("expanded");
+function curScale() {
+  const svg = $("preview").querySelector("svg"); if (!svg) return 1;
+  if (zoom !== "fit") return zoom;
+  const W = +svg.getAttribute("width"), Hh = +svg.getAttribute("height"), pv = $("preview"), aw = pv.clientWidth - 2;
+  let sc = aw / W;
+  if (plan.aspect && plan.aspect !== "auto") { // feste Formate: ganze Fläche einpassen
+    const ah = isExpanded() ? pv.clientHeight - 2 : Math.round(window.innerHeight * 0.72); sc = Math.min(sc, ah / Hh); }
+  return isExpanded() ? sc : Math.min(1, sc);
+}
+function applyZoom() {
+  const svg = $("preview").querySelector("svg"); if (!svg) return;
+  const sc = curScale(); svg.style.width = Math.round(+svg.getAttribute("width") * sc) + "px";
+  $("zVal").textContent = (zoom === "fit" ? "Einpassen · " : "") + Math.round(sc * 100) + " %";
+}
+function setZoom(z) { zoom = z === "fit" ? "fit" : Math.max(.2, Math.min(4, z)); applyZoom(); }
+function stepZoom(dir) { const c = curScale(); const n = dir > 0 ? ZSTEPS.find(z => z > c + .005) : [...ZSTEPS].reverse().find(z => z < c - .005); if (n) setZoom(n); }
+function refresh() { applySchedule(plan); syncDependent(); updateDepOptions(); const pv = $("preview"), sl = pv.scrollLeft, st = pv.scrollTop; pv.innerHTML = buildSVG(plan, {interactive: true, axis: drag && drag.axis}); applyZoom(); pv.scrollLeft = sl; pv.scrollTop = st; persist(); }
 function persist() { try { localStorage.setItem(LS_KEY, JSON.stringify(plan)); } catch(e){} }
 function load() { try { const j = JSON.parse(localStorage.getItem(LS_KEY)); return valid(j) ? normalize(j) : null; } catch(e){ return null; } }
 function valid(j) { return j && Array.isArray(j.rows) && Array.isArray(j.markers||[]); }
@@ -543,6 +584,7 @@ function renderAll() {
   $("title").value = plan.title; $("subtitle").value = plan.subtitle;
   $("width").value = plan.width; $("showDates").checked = !!plan.showDates;
   $("workdays").checked = !!plan.workdays; $("hideInactive").checked = !!plan.hideInactive;
+  $("aspect").value = ["auto","16:9","9:16","4:3","1:1"].includes(plan.aspect) ? plan.aspect : "auto";
   $("weekBands").checked = !!plan.weekBands; $("weekColor").value = plan.weekColor || "#2563eb"; $("weekColor").disabled = !plan.weekBands;
   renderRows(); renderMarkers(); refresh();
 }
@@ -635,6 +677,24 @@ rowsEl.addEventListener("keydown", e => {
   moveRow(i, j); rowsEl.querySelectorAll(".step")[j].querySelector(".handle").focus();
 });
 
+
+/* ---------- Format, Zoom, Vergrößern, Vollbild ---------- */
+$("aspect").addEventListener("change", e => { plan.aspect = e.target.value; refresh(); });
+$("zIn").onclick = () => stepZoom(1); $("zOut").onclick = () => stepZoom(-1); $("zVal").onclick = () => setZoom("fit");
+$("preview").addEventListener("wheel", e => { if (!e.ctrlKey) return; e.preventDefault(); setZoom(curScale() * (e.deltaY < 0 ? 1.1 : 1 / 1.1)); }, {passive: false});
+new ResizeObserver(() => { if (zoom === "fit") applyZoom(); }).observe($("preview"));
+function toggleExpand(on) {
+  const card = $("prevCard"); on = on === undefined ? !isExpanded() : on;
+  card.classList.toggle("expanded", on); card.parentElement.classList.toggle("exp", on); $("backdrop").hidden = !on; $("expLbl").textContent = on ? "Schließen" : "Vergrößern";
+  document.body.style.overflow = on ? "hidden" : ""; applyZoom();
+}
+$("bExpand").onclick = () => toggleExpand(); $("backdrop").onclick = () => toggleExpand(false);
+document.addEventListener("keydown", e => { if (e.key === "Escape" && isExpanded() && !document.fullscreenElement) toggleExpand(false); });
+const fsBtn = $("bFull");
+if (!document.fullscreenEnabled) fsBtn.hidden = true;
+fsBtn.onclick = () => document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen().catch(() => {});
+document.addEventListener("fullscreenchange", () => { const f = !!document.fullscreenElement;
+  $("fsIn").hidden = f; $("fsOut").hidden = !f; fsBtn.title = f ? "Vollbild beenden" : "Vollbild"; applyZoom(); });
 
 /* ---------- Direkte Bearbeitung in der Vorschau ---------- */
 const prevEl = $("preview"), tipEl = $("tip");
