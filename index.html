@@ -57,6 +57,18 @@
   .tgl input:checked+.track{background:var(--accent)}
   .tgl input:checked+.track::after{transform:translateX(14px)}
   .tgl input:focus-visible+.track{box-shadow:0 0 0 3px rgba(37,99,235,.3)}
+  .colorpick{width:34px;height:28px;padding:2px;border:1px solid var(--line2);border-radius:8px;background:#fff;cursor:pointer}
+  .colorpick:disabled{opacity:.4;cursor:default}
+  .hit{fill:#000;fill-opacity:0;pointer-events:all;touch-action:none}
+  .hit.edge{cursor:ew-resize}
+  .hit.edge:hover{fill:#2563eb;fill-opacity:.35}
+  .hit.body{cursor:grab}
+  .hit.body:hover{fill:#2563eb;fill-opacity:.12}
+  .hit.lbl{cursor:grab}
+  .hit.lbl:hover{fill:#2563eb;fill-opacity:.07}
+  #tip{position:fixed;z-index:60;background:#111827;color:#fff;font-size:12px;padding:4px 9px;border-radius:7px;pointer-events:none;white-space:nowrap;box-shadow:0 4px 14px rgba(0,0,0,.25)}
+  .flash{animation:flash 1s}
+  @keyframes flash{0%,40%{box-shadow:0 0 0 3px rgba(37,99,235,.45)}100%{box-shadow:none}}
   .tgl small{display:block;color:var(--mute);font-size:12px;line-height:1.25}
 
   /* Vorgangskarten */
@@ -158,9 +170,17 @@
       <label class="lbl big">Titel<input type="text" id="title" placeholder="Titel des Projektplans"></label>
       <label class="lbl" style="margin-bottom:14px">Untertitel<input type="text" id="subtitle" placeholder="z. B. Zeitraum, Stand"></label>
       <div class="opts">
-        <label class="tgl"><input type="checkbox" id="showDates"><span class="track"></span><span>Datum unter Beschriftung</span></label>
         <label class="tgl"><input type="checkbox" id="workdays"><span class="track"></span><span>Nur Werktage rechnen<small>Für verknüpfte Schritte (Mo–Fr)</small></span></label>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Darstellung</h2>
+      <div class="opts">
+        <label class="tgl"><input type="checkbox" id="showDates"><span class="track"></span><span>Datum unter den Zeilen anzeigen<small>Start – Ende unter jeder Bezeichnung</small></span></label>
         <label class="tgl"><input type="checkbox" id="hideInactive"><span class="track"></span><span>Entfallene Schritte ausblenden</span></label>
+        <div class="tgl" style="cursor:default"><label class="tgl"><input type="checkbox" id="weekBands"><span class="track"></span><span>Jede zweite Woche einfärben</span></label>
+          <input type="color" id="weekColor" title="Farbe der Wochenbänder" class="colorpick"></div>
         <label class="lbl" style="margin:0;display:flex;align-items:center;gap:10px">Breite <input type="number" id="width" min="500" max="2400" step="50" style="width:90px;margin:0"> px</label>
       </div>
     </div>
@@ -188,11 +208,12 @@
         <span><i class="ab"></i>Abwesenheit / Urlaub</span>
         <span><i class="gone"></i>entfällt (Zweig nicht gewählt)</span>
       </div>
-      <div class="hint">Der Plan wird automatisch in diesem Browser gespeichert. Für Weitergabe oder Backup: <b>Sichern</b> (.json) bzw. <b>Exportieren</b>.</div>
+      <div class="hint">Direkt in der Vorschau: Balken an den Enden <b>ziehen</b> (Dauer), in der Mitte <b>verschieben</b>, an der Beschriftung <b>umsortieren</b>. Der Plan wird automatisch in diesem Browser gespeichert. Für Weitergabe oder Backup: <b>Sichern</b> (.json) bzw. <b>Exportieren</b>.</div>
     </div>
   </section>
 </main>
 <div id="toast"></div>
+<div id="tip" hidden></div>
 
 <script>
 "use strict";
@@ -281,13 +302,16 @@ function DEFAULT() {
   r[4].result = "go";
   return { title: "Relaunch Kundenportal",
     subtitle: "Fiktiver Beispielplan, Januar bis Juni 2027 (Stand 04.12.2026)",
-    width: 900, showDates: true, workdays: true, hideInactive: false, rows: r, markers: [{date:"2027-05-21", label:"Livegang"}] };
+    width: 900, showDates: true, workdays: true, hideInactive: false, weekBands: true, weekColor: "#2563eb", rows: r, markers: [{date:"2027-05-21", label:"Livegang"}] };
 }
 
 let plan = load() || DEFAULT();
 
 /* ---------- SVG-Rendering ---------- */
-function buildSVG(p) {
+let lastView = null;
+function isoWeek(t) { const d = new Date(t); const day = (d.getUTCDay() + 6) % 7; const th = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() - day + 3);
+  const y0 = Date.UTC(new Date(th).getUTCFullYear(), 0, 4); return 1 + Math.round(((th - y0) / DAY - 3 + ((new Date(y0).getUTCDay() + 6) % 7)) / 7); }
+function buildSVG(p, opt = {}) {
   const W = Math.max(500, +p.width || 900);
   const S = schedule(p);
   const rows = p.rows.filter(r => { const x = S.get(r.id); return !isNaN(x.start) && (!p.hideInactive || x.active); });
@@ -300,8 +324,8 @@ function buildSVG(p) {
   p.markers.forEach(m => { const t = parse(m.date); if (!isNaN(t)) { tmin = Math.min(tmin,t); tmax = Math.max(tmax,t); } });
   if (!isFinite(tmin)) { const n = new Date(); tmin = tmax = Date.UTC(n.getUTCFullYear(), n.getUTCMonth(), 1); }
   const d0 = new Date(tmin), d1 = new Date(tmax);
-  const rs = Date.UTC(d0.getUTCFullYear(), d0.getUTCMonth(), 1);
-  const re = Date.UTC(d1.getUTCFullYear(), d1.getUTCMonth()+1, 1);
+  const rs = opt.axis ? opt.axis.rs : Date.UTC(d0.getUTCFullYear(), d0.getUTCMonth(), 1);
+  const re = opt.axis ? opt.axis.re : Date.UTC(d1.getUTCFullYear(), d1.getUTCMonth()+1, 1);
   const X = t => chartX + (t - rs) / (re - rs) * chartW;
 
   const mkLabel = p.markers.some(m => m.label && !isNaN(parse(m.date)));
@@ -312,6 +336,13 @@ function buildSVG(p) {
   if (p.title)    o += `<text x="14" y="30" font-size="19" font-weight="700" fill="#1f2328">${esc(p.title)}</text>`;
   if (p.subtitle) o += `<text x="14" y="51" font-size="12.5" fill="#656d76">${esc(p.subtitle)}</text>`;
 
+  const top0 = titleH + headH, bot0 = top0 + rows.length * rowH;
+  if (p.weekBands) { // jede zweite (gerade ISO-)Woche als unbeschriftetes, transparentes Band
+    const t0 = rs - ((new Date(rs).getUTCDay() + 6) % 7) * DAY;
+    for (let t = t0; t < re; t += 7*DAY) if (isoWeek(t) % 2 === 0) {
+      const a = X(Math.max(t, rs)), b = X(Math.min(t + 7*DAY, re));
+      o += `<rect x="${a}" y="${titleH+8}" width="${b-a}" height="${bot0-titleH-8}" fill="${p.weekColor || "#2563eb"}" fill-opacity=".09"/>`; }
+  }
   const months = [];
   for (let t = rs; t < re; ) { const d = new Date(t); months.push({t, label: MONTHS[d.getUTCMonth()]+" "+String(d.getUTCFullYear()).slice(2)});
     t = Date.UTC(d.getUTCFullYear(), d.getUTCMonth()+1, 1); }
@@ -397,12 +428,26 @@ function buildSVG(p) {
     o += `<line x1="${x}" y1="${titleH+8}" x2="${x}" y2="${bottom}" stroke="#1a4f8f" stroke-width="1.5" stroke-dasharray="4 3"/>`;
     if (m.label) o += `<text x="${Math.min(Math.max(x, chartX + m.label.length*3), chartR - m.label.length*3)}" y="${bottom+15}" font-size="11" font-weight="600" fill="#1a4f8f" text-anchor="middle">${esc(m.label)}</text>`;
   });
+  if (opt.interactive) {
+    lastView = {W, H, chartX, chartW, rs, re, top, rowH, ids: rows.map(r => r.id)};
+    const hit = (cls, id, part, x, y, w, h) => `<rect class="hit ${cls}" data-id="${id}" data-part="${part}" x="${x}" y="${y}" width="${Math.max(2, w)}" height="${h}"/>`;
+    const span = (id, x0, x1, y, h) => { const ew = Math.min(8, (x1 - x0) / 3);
+      return hit("body", id, "b", x0 + ew, y, x1 - x0 - 2*ew, h) + hit("edge", id, "l", x0 - 2, y, ew + 2, h) + hit("edge", id, "r", x1 - ew, y, ew + 2, h); };
+    rows.forEach((r, i) => {
+      const y = top + i*rowH, g = geo[r.id], x = S.get(r.id);
+      o += hit("lbl", r.id, "label", 0, y, labelW, rowH);
+      if (r.kind === "absence") o += span(r.id, X(x.start), X(x.end + DAY), y, rowH);
+      else if (r.kind === "milestone") o += hit("body", r.id, "b", (g.x0+g.x1)/2 - 11, g.cy - 11, 22, 22);
+      else o += span(r.id, g.x0, g.x1, g.cy - 10, 20);
+    });
+  }
   return o + "</svg>";
 }
 
 /* ---------- UI ---------- */
 const $ = id => document.getElementById(id);
-function refresh() { applySchedule(plan); syncDependent(); updateDepOptions(); $("preview").innerHTML = buildSVG(plan); persist(); }
+let drag = null;
+function refresh() { applySchedule(plan); syncDependent(); updateDepOptions(); $("preview").innerHTML = buildSVG(plan, {interactive: true, axis: drag && drag.axis}); persist(); }
 function persist() { try { localStorage.setItem(LS_KEY, JSON.stringify(plan)); } catch(e){} }
 function load() { try { const j = JSON.parse(localStorage.getItem(LS_KEY)); return valid(j) ? normalize(j) : null; } catch(e){ return null; } }
 function valid(j) { return j && Array.isArray(j.rows) && Array.isArray(j.markers||[]); }
@@ -410,6 +455,8 @@ function normalize(j) {
   const p = Object.assign({}, DEFAULT(), j, {markers: j.markers || []});
   p.rows = p.rows.map(r => Object.assign({id:uid(), dep:"", lag:0, cond:"always", result:"open"}, r));
   if (j.workdays === undefined) p.workdays = false;
+  if (j.weekBands === undefined) p.weekBands = false;
+  if (!/^#[0-9a-f]{6}$/i.test(p.weekColor || "")) p.weekColor = "#2563eb";
   return p;
 }
 const ICON = {
@@ -470,11 +517,10 @@ function syncDependent() {
   document.querySelectorAll("#rows .step").forEach(card => {
     const r = plan.rows[+card.dataset.i]; if (!r) return;
     const x = S.get(r.id);
-    if (x.dep) {
-      const s = card.querySelector('[data-k=start]'), e = card.querySelector('[data-k=end]');
-      if (s && document.activeElement !== s) s.value = r.start;
-      if (e && document.activeElement !== e && r.kind !== "milestone") e.value = r.end;
-    }
+    const s = card.querySelector('[data-k=start]'), e = card.querySelector('[data-k=end]'), lg = card.querySelector('[data-k=lag]');
+    if (s && document.activeElement !== s) s.value = r.start;
+    if (e && document.activeElement !== e && r.kind !== "milestone") e.value = r.end;
+    if (lg && document.activeElement !== lg) lg.value = r.lag || 0;
     card.classList.toggle("inactive", !x.active);
     card.querySelector(".badges").innerHTML = badgeHTML(r, x);
   });
@@ -497,12 +543,14 @@ function renderAll() {
   $("title").value = plan.title; $("subtitle").value = plan.subtitle;
   $("width").value = plan.width; $("showDates").checked = !!plan.showDates;
   $("workdays").checked = !!plan.workdays; $("hideInactive").checked = !!plan.hideInactive;
+  $("weekBands").checked = !!plan.weekBands; $("weekColor").value = plan.weekColor || "#2563eb"; $("weekColor").disabled = !plan.weekBands;
   renderRows(); renderMarkers(); refresh();
 }
 
 ["title","subtitle"].forEach(k => $(k).addEventListener("input", e => { plan[k] = e.target.value; refresh(); }));
 $("width").addEventListener("input", e => { plan.width = +e.target.value || 900; refresh(); });
-["showDates","workdays","hideInactive"].forEach(k => $(k).addEventListener("change", e => { plan[k] = e.target.checked; refresh(); }));
+["showDates","workdays","hideInactive","weekBands"].forEach(k => $(k).addEventListener("change", e => { plan[k] = e.target.checked; $("weekColor").disabled = !plan.weekBands; refresh(); }));
+$("weekColor").addEventListener("input", e => { plan.weekColor = e.target.value; refresh(); });
 
 /* Feldänderung eines Vorgangs; true = Karte neu zeichnen */
 function setField(item, k, val) {
@@ -586,6 +634,78 @@ rowsEl.addEventListener("keydown", e => {
   if (j < 0 || j >= plan.rows.length) return;
   moveRow(i, j); rowsEl.querySelectorAll(".step")[j].querySelector(".handle").focus();
 });
+
+
+/* ---------- Direkte Bearbeitung in der Vorschau ---------- */
+const prevEl = $("preview"), tipEl = $("tip");
+const wdDiff = (a, b) => { let n = 0; if (b >= a) { for (let t = a + DAY; t <= b; t += DAY) if (isWork(t)) n++; return n; }
+  for (let t = b + DAY; t <= a; t += DAY) if (isWork(t)) n--; return n; };
+function dragApply(dDays) {
+  const { item, part, snap } = drag, S0 = snap.S, wd = plan.workdays, dep = !!S0.dep, ms = item.kind === "milestone", sh = d => d * DAY;
+  if (!dep) {
+    let s = S0.start, e = S0.end;
+    if (ms) { s = S0.start + sh(dDays); e = s; }
+    else if (part === "l") s = Math.min(S0.start + sh(dDays), S0.end);
+    else if (part === "r") e = Math.max(S0.end + sh(dDays), S0.start);
+    else { s = S0.start + sh(dDays); e = S0.end + sh(dDays); }
+    item.start = iso(s); item.end = iso(e);
+  } else if (part === "r" && !ms) {
+    item.dur = countDur(S0.start, Math.max(S0.end + sh(dDays), S0.start), wd);
+  } else {
+    const ns = S0.start + sh(dDays), dl = wd ? wdDiff(S0.start, ns) : dDays;
+    item.lag = Math.max(0, (+snap.lag || 0) + dl);
+    if (part === "l" && !ms) item.dur = countDur(schedule(plan).get(item.id).start, S0.end, wd);
+  }
+}
+function dragTip(e) {
+  const x = schedule(plan).get(drag.item.id); if (!x) return;
+  const n = countDur(x.start, x.end, plan.workdays), ms = drag.item.kind === "milestone";
+  tipEl.hidden = false; tipEl.style.left = (e.clientX + 14) + "px"; tipEl.style.top = (e.clientY + 16) + "px";
+  tipEl.textContent = ms ? fmt(iso(x.start)) : `${fmt(iso(x.start))} – ${fmt(iso(x.end))} · ${n} ${plan.workdays && !x.dep ? "Tage" : plan.workdays ? "Werktage" : "Tage"}`;
+}
+prevEl.addEventListener("pointerdown", e => {
+  const h = e.target.closest && e.target.closest(".hit"); if (!h || !lastView || (e.pointerType === "mouse" && e.button !== 0)) return;
+  const item = plan.rows.find(r => r.id === h.dataset.id); if (!item) return;
+  e.preventDefault();
+  drag = { item, part: h.dataset.part, x0: e.clientX, y0: e.clientY, moved: false, view: {...lastView}, axis: {rs: lastView.rs, re: lastView.re},
+    snap: { lag: item.lag, S: schedule(plan).get(item.id) }, gap: null, k: lastView.W / prevEl.querySelector("svg").getBoundingClientRect().width };
+  document.body.classList.add("dragging");
+  window.addEventListener("pointermove", dragMove); window.addEventListener("pointerup", dragEnd); window.addEventListener("pointercancel", dragEnd);
+});
+function dragMove(e) {
+  if (!drag) return;
+  if (!drag.moved && Math.hypot(e.clientX - drag.x0, e.clientY - drag.y0) < 4) return;
+  drag.moved = true;
+  const v = drag.view, svg = prevEl.querySelector("svg");
+  if (drag.part === "label") { // Umsortieren: Einfügemarke
+    const r = svg.getBoundingClientRect(), y = (e.clientY - r.top) * drag.k, n = v.ids.length;
+    drag.gap = Math.max(0, Math.min(n, Math.round((y - v.top) / v.rowH)));
+    const f = v.ids.indexOf(drag.item.id), ly = v.top + drag.gap * v.rowH;
+    svg.querySelectorAll(".dnd").forEach(n => n.remove());
+    svg.insertAdjacentHTML("beforeend", `<rect class="dnd" x="0" y="${v.top + f*v.rowH}" width="${v.W}" height="${v.rowH}" fill="#2563eb" fill-opacity=".08" pointer-events="none"/><line class="dnd" x1="4" x2="${v.W-4}" y1="${ly}" y2="${ly}" stroke="#2563eb" stroke-width="3" stroke-linecap="round" pointer-events="none"/>`);
+    return;
+  }
+  const dDays = Math.round(((e.clientX - drag.x0) * drag.k) / v.chartW * (v.re - v.rs) / DAY);
+  dragApply(dDays); refresh(); dragTip(e);
+}
+function dragEnd(e) {
+  window.removeEventListener("pointermove", dragMove); window.removeEventListener("pointerup", dragEnd); window.removeEventListener("pointercancel", dragEnd);
+  document.body.classList.remove("dragging"); tipEl.hidden = true;
+  const d = drag; drag = null; if (!d) return;
+  const cancelled = e.type === "pointercancel";
+  if (d.part === "label" && d.moved && !cancelled && d.gap !== null) {
+    const f = d.view.ids.indexOf(d.item.id), ni = d.gap > f ? d.gap - 1 : d.gap;
+    if (ni !== f) { moveRow(plan.rows.indexOf(d.item), plan.rows.findIndex(r => r.id === d.view.ids[ni])); return; }
+    refresh(); return;
+  }
+  if (!d.moved) { // einfacher Klick: Karte öffnen und anzeigen
+    expanded.add(d.item.id); renderRows(); refresh();
+    const card = rowsEl.querySelectorAll(".step")[plan.rows.indexOf(d.item)];
+    if (card) { card.scrollIntoView({block: "center", behavior: "smooth"}); card.classList.add("flash"); setTimeout(() => card.classList.remove("flash"), 1100); }
+    return;
+  }
+  renderRows(); refresh();
+}
 
 /* Markierungslinien */
 const mkEl = $("markers");
