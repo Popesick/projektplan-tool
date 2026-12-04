@@ -1,0 +1,314 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Projektplan-Tool</title>
+<style>
+  :root{--bg:#f4f5f7;--card:#fff;--ink:#1f2328;--mute:#656d76;--line:#d8dce1;--accent:#1a6fd1}
+  *{box-sizing:border-box}
+  body{margin:0;font:14px/1.4 system-ui,"Segoe UI",Arial,sans-serif;background:var(--bg);color:var(--ink)}
+  header{background:var(--card);border-bottom:1px solid var(--line);padding:12px 20px;display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+  header h1{font-size:17px;margin:0 auto 0 0}
+  button,.btn{font:inherit;border:1px solid var(--line);background:#fff;border-radius:6px;padding:6px 11px;cursor:pointer;color:var(--ink)}
+  button:hover,.btn:hover{background:#eef1f5}
+  button.primary{background:var(--accent);color:#fff;border-color:var(--accent)}
+  button.primary:hover{background:#1559a8}
+  main{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;padding:16px 20px;max-width:1500px;margin:auto}
+  @media(min-width:1100px){main{grid-template-columns:minmax(620px,720px) minmax(0,1fr)}}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:14px}
+  .card h2{font-size:14px;margin:0 0 10px}
+  label.f{display:block;margin-bottom:8px;color:var(--mute);font-size:12px}
+  input,select{font:inherit;border:1px solid var(--line);border-radius:5px;padding:5px 7px;background:#fff;color:var(--ink);min-width:0}
+  label.f input[type=text]{display:block;width:100%;margin-top:2px;color:var(--ink);font-size:14px}
+  .opts{display:flex;flex-wrap:wrap;gap:14px;align-items:center;margin-top:4px}
+  .opts label{display:flex;gap:6px;align-items:center;color:var(--ink)}
+  .opts input[type=number]{width:75px}
+  table{border-collapse:collapse;width:100%}
+  th{font-size:11px;color:var(--mute);text-align:left;font-weight:600;padding:0 3px 4px}
+  td{padding:2px 3px;vertical-align:middle}
+  td input[type=text]{width:100%;min-width:150px}
+  td input[type=date]{width:122px;padding:5px 3px}
+  td select{width:84px;padding:5px 2px}
+  td .ic{padding:3px 6px;font-size:12px}
+  .rowbtns{white-space:nowrap}
+  #preview{overflow:hidden;background:#fff;border:1px solid var(--line);border-radius:6px}
+  #preview svg{display:block;max-width:100%;height:auto}
+  .hint{color:var(--mute);font-size:12px;margin-top:10px}
+  .hint b{color:var(--ink)}
+  #toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:#1f2328;color:#fff;padding:8px 14px;border-radius:6px;opacity:0;transition:.2s;pointer-events:none}
+  #toast.on{opacity:1}
+  .sticky{position:sticky;top:10px;align-self:start}
+</style>
+</head>
+<body>
+<header>
+  <h1>Projektplan-Tool</h1>
+  <button id="bNew">Neu</button>
+  <button id="bSave">Speichern (.json)</button>
+  <label class="btn">Laden (.json)<input id="fLoad" type="file" accept=".json,application/json" hidden></label>
+  <span style="width:1px;height:22px;background:var(--line)"></span>
+  <button id="bCopy" class="primary">Bild kopieren</button>
+  <button id="bPng">PNG</button>
+  <button id="bSvg">SVG</button>
+</header>
+
+<main>
+  <section>
+    <div class="card">
+      <h2>Plan</h2>
+      <label class="f">Titel<input type="text" id="title"></label>
+      <label class="f">Untertitel<input type="text" id="subtitle"></label>
+      <div class="opts">
+        <label>Breite (px) <input type="number" id="width" min="500" max="2400" step="50"></label>
+        <label><input type="checkbox" id="showDates"> Datum unter Beschriftung</label>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:16px">
+      <h2>Vorgänge</h2>
+      <table>
+        <thead><tr><th>Bezeichnung</th><th>Start</th><th>Ende</th><th>Art</th><th>Farbe</th><th>Fett</th><th></th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+      <p style="margin:8px 0 0"><button id="bAdd">+ Vorgang</button> <button id="bAddMs">+ Meilenstein</button></p>
+      <div class="hint">Meilenstein: nur das Startdatum zählt. Der Plan wird automatisch auf volle Monate skaliert.</div>
+    </div>
+
+    <div class="card" style="margin-top:16px">
+      <h2>Markierungslinien (gestrichelt)</h2>
+      <table>
+        <tbody id="markers"></tbody>
+      </table>
+      <p style="margin:8px 0 0"><button id="bAddMk">+ Linie</button></p>
+    </div>
+  </section>
+
+  <section class="sticky">
+    <div class="card">
+      <h2>Vorschau</h2>
+      <div id="preview"></div>
+      <div class="hint">
+        <b>Für Excel:</b> „Bild kopieren“ klicken und in Excel mit <b>Strg+V</b> einfügen – oder „PNG“/„SVG“ herunterladen und
+        über <b>Einfügen → Grafiken → Bilder</b> einfügen (SVG bleibt scharf und skalierbar).
+        Dein Plan wird automatisch im Browser gespeichert; über „Speichern/Laden“ sicherst du ihn als Datei.
+      </div>
+    </div>
+  </section>
+</main>
+<div id="toast"></div>
+
+<script>
+"use strict";
+const COLORS = {
+  grau:   {fill:"#efefef", stroke:"#b5b5b5", solid:"#8a8a8a"},
+  orange: {fill:"#fde6b8", stroke:"#f5a623", solid:"#f9ab3a"},
+  blau:   {fill:"#d6e6fa", stroke:"#1a6fd1", solid:"#1a6fd1"},
+  grün:   {fill:"#d5f0dc", stroke:"#2e9e4f", solid:"#2e9e4f"},
+  rot:    {fill:"#fbd9d6", stroke:"#d93c30", solid:"#d93c30"}
+};
+const MONTHS = ["Jan","Feb","Mär","Apr","Mai","Jun","Jul","Aug","Sep","Okt","Nov","Dez"];
+const LS_KEY = "projektplan-tool-v1";
+
+const DEFAULT = () => ({
+  title: "Bereinigter Bestand Ende Januar in Sikas, falls der Gateway-Test gelingt",
+  subtitle: "Projektplan Textbausteine, Dezember 2026 bis April 2027 (Stand 04.12.2026)",
+  width: 900, showDates: true,
+  rows: [
+    {name:"Kick-off (mind. 80 % der WTMs)", start:"2026-12-07", end:"2026-12-18", kind:"bar", color:"grau", bold:false},
+    {name:"USU/Sprinklr-Anbindung Prod.", start:"2026-12-07", end:"2026-12-11", kind:"bar", color:"grau", bold:false},
+    {name:"Test Gateway-Fix", start:"2026-12-14", end:"2026-12-18", kind:"bar", color:"orange", bold:false},
+    {name:"Go/No-Go Gateway", start:"2026-12-18", end:"2026-12-18", kind:"milestone", color:"orange", bold:true},
+    {name:"Nutzungsreport fertigstellen", start:"2026-12-07", end:"2027-01-15", kind:"bar", color:"grau", bold:false},
+    {name:"Löschregel mit WTMs", start:"2027-01-04", end:"2027-01-15", kind:"bar", color:"grau", bold:false},
+    {name:"Struktur: Pre-/Postpaid trennen", start:"2026-12-21", end:"2027-01-29", kind:"bar", color:"grau", bold:false},
+    {name:"Duplikate und Altbestand löschen", start:"2027-01-18", end:"2027-01-29", kind:"bar", color:"grau", bold:false},
+    {name:"Bereinigter Bestand in Sikas", start:"2027-01-29", end:"2027-01-29", kind:"milestone", color:"blau", bold:true},
+    {name:"Inhaltliche Optimierung", start:"2027-02-01", end:"2027-04-30", kind:"bar", color:"grau", bold:false}
+  ],
+  markers: [{date:"2027-01-29", label:""}]
+});
+
+let plan = load() || DEFAULT();
+
+/* ---------- Datum ---------- */
+const DAY = 864e5;
+const parse = s => { const m = /^(\d{4})-(\d\d)-(\d\d)$/.exec(s||""); return m ? Date.UTC(+m[1], +m[2]-1, +m[3]) : NaN; };
+const fmt = s => { const t = parse(s); if (isNaN(t)) return ""; const d = new Date(t);
+  return String(d.getUTCDate()).padStart(2,"0")+"."+String(d.getUTCMonth()+1).padStart(2,"0")+"."+String(d.getUTCFullYear()).slice(2); };
+const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+
+/* ---------- SVG-Rendering ---------- */
+function buildSVG(p) {
+  const W = Math.max(500, +p.width || 900);
+  const rows = p.rows.filter(r => !isNaN(parse(r.start)));
+  const FONT = "Segoe UI, system-ui, Arial, sans-serif";
+  const titleH = (p.title || p.subtitle) ? 64 : 12, headH = 36, rowH = p.showDates ? 44 : 34;
+  const labelW = Math.round(W * 0.34), chartX = labelW + 18, chartR = W - 14, chartW = chartR - chartX;
+
+  // Zeitraum auf volle Monate
+  let tmin = Infinity, tmax = -Infinity;
+  rows.forEach(r => { const s = parse(r.start); const e = r.kind==="milestone" ? s : Math.max(s, parse(r.end)||s);
+    tmin = Math.min(tmin, s); tmax = Math.max(tmax, e); });
+  p.markers.forEach(m => { const t = parse(m.date); if (!isNaN(t)) { tmin = Math.min(tmin,t); tmax = Math.max(tmax,t); } });
+  if (!isFinite(tmin)) { const n = new Date(); tmin = tmax = Date.UTC(n.getUTCFullYear(), n.getUTCMonth(), 1); }
+  const d0 = new Date(tmin), d1 = new Date(tmax);
+  const rs = Date.UTC(d0.getUTCFullYear(), d0.getUTCMonth(), 1);
+  const re = Date.UTC(d1.getUTCFullYear(), d1.getUTCMonth()+1, 1);
+  const X = t => chartX + (t - rs) / (re - rs) * chartW;
+
+  const H = titleH + headH + rows.length * rowH + 12;
+  const top = titleH + headH, bottom = top + rows.length * rowH;
+  let o = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" font-family="${FONT}">`;
+  o += `<rect width="${W}" height="${H}" fill="#fff"/>`;
+  if (p.title)    o += `<text x="14" y="30" font-size="19" font-weight="700" fill="#1f2328">${esc(p.title)}</text>`;
+  if (p.subtitle) o += `<text x="14" y="51" font-size="12.5" fill="#656d76">${esc(p.subtitle)}</text>`;
+
+  // Monatsraster
+  const months = [];
+  for (let t = rs; t < re; ) { const d = new Date(t); months.push({t, label: MONTHS[d.getUTCMonth()]+" "+String(d.getUTCFullYear()).slice(2)});
+    t = Date.UTC(d.getUTCFullYear(), d.getUTCMonth()+1, 1); }
+  const step = months.length > 14 ? 3 : months.length > 8 && W < 700 ? 2 : 1;
+  months.forEach((m, i) => {
+    const x0 = X(m.t), x1 = X(i+1 < months.length ? months[i+1].t : re);
+    o += `<line x1="${x0}" y1="${titleH+8}" x2="${x0}" y2="${bottom}" stroke="#e1e4e8"/>`;
+    if (i % step === 0) o += `<text x="${(x0+x1)/2}" y="${titleH+24}" font-size="12.5" fill="#444" text-anchor="middle">${m.label}</text>`;
+  });
+  o += `<line x1="${chartR}" y1="${titleH+8}" x2="${chartR}" y2="${bottom}" stroke="#e1e4e8"/>`;
+  o += `<line x1="${chartX}" y1="${top}" x2="${chartR}" y2="${top}" stroke="#bfc4ca" stroke-width="2"/>`;
+
+  // Vorgänge
+  rows.forEach((r, i) => {
+    const y = top + i * rowH, cy = y + rowH/2;
+    const c = COLORS[r.color] || COLORS.grau, s = parse(r.start), ms = r.kind === "milestone";
+    const e = ms ? s : Math.max(s, parse(r.end) || s);
+    const ty = p.showDates ? y + 19 : cy + 5;
+    o += `<text x="14" y="${ty}" font-size="14.5" font-weight="${r.bold?700:400}" fill="#1f2328">${esc(r.name)}</text>`;
+    if (p.showDates) o += `<text x="14" y="${y+36}" font-size="12" fill="#656d76">${ms ? fmt(r.start) : fmt(r.start)+" - "+fmt(r.end||r.start)}</text>`;
+    if (ms) {
+      const x = X(s + DAY/2), k = 9;
+      o += `<polygon points="${x},${cy-k} ${x+k},${cy} ${x},${cy+k} ${x-k},${cy}" fill="${c.solid}"/>`;
+    } else {
+      let x0 = X(s), x1 = X(e + DAY); const w = Math.max(14, x1 - x0);
+      if (x1 - x0 < 14) x0 = (x0+x1)/2 - 7;
+      o += `<rect x="${x0}" y="${cy-8}" width="${w}" height="16" rx="8" fill="${c.fill}" stroke="${c.stroke}" stroke-width="1.2"/>`;
+    }
+  });
+
+  // Markierungslinien
+  p.markers.forEach(m => {
+    const t = parse(m.date); if (isNaN(t)) return;
+    const x = X(t + DAY/2);
+    o += `<line x1="${x}" y1="${titleH+8}" x2="${x}" y2="${bottom}" stroke="#1a4f8f" stroke-width="1.5" stroke-dasharray="4 3"/>`;
+    if (m.label) o += `<text x="${x+4}" y="${titleH+20}" font-size="11" fill="#1a4f8f">${esc(m.label)}</text>`;
+  });
+  return o + "</svg>";
+}
+
+/* ---------- UI ---------- */
+const $ = id => document.getElementById(id);
+function refresh() { $("preview").innerHTML = buildSVG(plan); persist(); }
+function persist() { try { localStorage.setItem(LS_KEY, JSON.stringify(plan)); } catch(e){} }
+function load() { try { const j = JSON.parse(localStorage.getItem(LS_KEY)); return valid(j) ? j : null; } catch(e){ return null; } }
+function valid(j) { return j && Array.isArray(j.rows) && Array.isArray(j.markers||[]); }
+function normalize(j) { const d = DEFAULT(); return Object.assign({}, d, j, {markers: j.markers || []}); }
+
+function opts(list, cur) { return list.map(v => `<option${v===cur?" selected":""}>${v}</option>`).join(""); }
+
+function renderRows() {
+  $("rows").innerHTML = plan.rows.map((r, i) => `<tr data-i="${i}">
+    <td><input type="text" data-k="name" value="${esc(r.name)}"></td>
+    <td><input type="date" data-k="start" value="${r.start}"></td>
+    <td><input type="date" data-k="end" value="${r.kind==="milestone" ? "" : r.end}" ${r.kind==="milestone"?"disabled":""}></td>
+    <td><select data-k="kind"><option value="bar"${r.kind==="bar"?" selected":""}>Balken</option><option value="milestone"${r.kind==="milestone"?" selected":""}>Meilenstein</option></select></td>
+    <td><select data-k="color">${opts(Object.keys(COLORS), r.color)}</select></td>
+    <td><input type="checkbox" data-k="bold" ${r.bold?"checked":""}></td>
+    <td class="rowbtns"><button class="ic" data-a="up" title="nach oben">↑</button><button class="ic" data-a="down" title="nach unten">↓</button><button class="ic" data-a="dup" title="duplizieren">⧉</button><button class="ic" data-a="del" title="löschen">✕</button></td>
+  </tr>`).join("");
+}
+function renderMarkers() {
+  $("markers").innerHTML = plan.markers.map((m, i) => `<tr data-i="${i}">
+    <td><input type="date" data-k="date" value="${m.date}"></td>
+    <td><input type="text" data-k="label" placeholder="Beschriftung (optional)" value="${esc(m.label||"")}"></td>
+    <td><button class="ic" data-a="del" title="löschen">✕</button></td></tr>`).join("");
+}
+function renderAll() {
+  $("title").value = plan.title; $("subtitle").value = plan.subtitle;
+  $("width").value = plan.width; $("showDates").checked = !!plan.showDates;
+  renderRows(); renderMarkers(); refresh();
+}
+
+["title","subtitle"].forEach(k => $(k).addEventListener("input", e => { plan[k] = e.target.value; refresh(); }));
+$("width").addEventListener("input", e => { plan.width = +e.target.value || 900; refresh(); });
+$("showDates").addEventListener("change", e => { plan.showDates = e.target.checked; refresh(); });
+
+function tableEvents(id, listKey, rerender) {
+  const tb = $(id);
+  const handler = e => {
+    const tr = e.target.closest("tr"); if (!tr) return;
+    const i = +tr.dataset.i, item = plan[listKey][i], k = e.target.dataset.k;
+    if (!k) return;
+    item[k] = e.target.type === "checkbox" ? e.target.checked : e.target.value;
+    if (k === "kind") { if (item.kind === "milestone") item.end = item.start; rerender(); }
+    if (k === "start" && item.kind === "milestone") item.end = item.start;
+    if (k === "start" && listKey === "rows" && item.kind === "bar" && (!item.end || item.end < item.start)) { item.end = item.start; rerender(); }
+    refresh();
+  };
+  tb.addEventListener("input", handler);
+  tb.addEventListener("change", handler);
+  tb.addEventListener("click", e => {
+    const b = e.target.closest("button[data-a]"); if (!b) return;
+    const i = +b.closest("tr").dataset.i, L = plan[listKey], a = b.dataset.a;
+    if (a === "del") L.splice(i, 1);
+    if (a === "dup") L.splice(i+1, 0, {...L[i]});
+    if (a === "up" && i > 0) [L[i-1], L[i]] = [L[i], L[i-1]];
+    if (a === "down" && i < L.length-1) [L[i+1], L[i]] = [L[i], L[i+1]];
+    rerender(); refresh();
+  });
+}
+tableEvents("rows", "rows", renderRows);
+tableEvents("markers", "markers", renderMarkers);
+
+function lastDate() { const l = plan.rows[plan.rows.length-1]; return l ? (l.end || l.start) : new Date().toISOString().slice(0,10); }
+$("bAdd").onclick = () => { const d = lastDate(); plan.rows.push({name:"Neuer Vorgang", start:d, end:d, kind:"bar", color:"grau", bold:false}); renderRows(); refresh(); };
+$("bAddMs").onclick = () => { const d = lastDate(); plan.rows.push({name:"Meilenstein", start:d, end:d, kind:"milestone", color:"blau", bold:true}); renderRows(); refresh(); };
+$("bAddMk").onclick = () => { plan.markers.push({date: lastDate(), label:""}); renderMarkers(); refresh(); };
+
+/* ---------- Dateien / Export ---------- */
+function toast(t) { const el = $("toast"); el.textContent = t; el.classList.add("on"); setTimeout(() => el.classList.remove("on"), 2200); }
+function download(blob, name) { const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 2000); }
+function baseName() { return (plan.title || "projektplan").replace(/[^\wäöüÄÖÜß-]+/g, "_").slice(0, 50) || "projektplan"; }
+
+$("bSave").onclick = () => download(new Blob([JSON.stringify(plan, null, 2)], {type:"application/json"}), baseName() + ".json");
+$("fLoad").onchange = async e => {
+  const f = e.target.files[0]; e.target.value = ""; if (!f) return;
+  try { const j = JSON.parse(await f.text()); if (!valid(j)) throw 0; plan = normalize(j); renderAll(); toast("Plan geladen"); }
+  catch(err) { alert("Die Datei ist kein gültiger Projektplan."); }
+};
+$("bNew").onclick = () => { if (confirm("Neuen Plan beginnen? Nicht gespeicherte Änderungen gehen verloren.")) { plan = {...DEFAULT(), title:"Neuer Projektplan", subtitle:"", rows:[], markers:[]}; renderAll(); } };
+
+$("bSvg").onclick = () => download(new Blob([buildSVG(plan)], {type:"image/svg+xml"}), baseName() + ".svg");
+
+function toPngBlob(scale = 2) {
+  const svg = buildSVG(plan), w = +/width="(\d+)"/.exec(svg)[1], h = +/height="(\d+)"/.exec(svg)[1];
+  return new Promise((res, rej) => {
+    const img = new Image();
+    img.onload = () => { const c = document.createElement("canvas"); c.width = w*scale; c.height = h*scale;
+      const g = c.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0,0,c.width,c.height); g.drawImage(img, 0, 0, c.width, c.height);
+      c.toBlob(b => b ? res(b) : rej(new Error("toBlob")), "image/png"); };
+    img.onerror = rej;
+    img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
+  });
+}
+$("bPng").onclick = async () => { try { download(await toPngBlob(2), baseName() + ".png"); } catch(e) { alert("PNG-Export fehlgeschlagen."); } };
+$("bCopy").onclick = async () => {
+  try {
+    await navigator.clipboard.write([new ClipboardItem({"image/png": toPngBlob(2)})]);
+    toast("Bild kopiert – in Excel mit Strg+V einfügen");
+  } catch(e) { alert("Kopieren wird von diesem Browser nicht unterstützt. Bitte „PNG“ herunterladen und in Excel über Einfügen → Bilder einfügen."); }
+};
+
+renderAll();
+</script>
+</body>
+</html>
