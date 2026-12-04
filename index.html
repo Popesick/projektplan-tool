@@ -38,6 +38,10 @@
   .hint b{color:var(--ink)}
   #toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:#1f2328;color:#fff;padding:8px 14px;border-radius:6px;opacity:0;transition:.2s;pointer-events:none}
   #toast.on{opacity:1}
+  tr.main td{padding-top:8px}
+  tr.dep td{padding:0 3px 4px 18px;color:var(--mute);font-size:12px;border-bottom:1px solid #eceff2}
+  tr.dep select,tr.dep input{font-size:12px;padding:2px 4px}
+  tr.dep select[data-k=dep]{min-width:180px;max-width:260px}
   .sticky{position:sticky;top:10px;align-self:start}
 </style>
 </head>
@@ -48,7 +52,8 @@
   <button id="bSave">Speichern (.json)</button>
   <label class="btn">Laden (.json)<input id="fLoad" type="file" accept=".json,application/json" hidden></label>
   <span style="width:1px;height:22px;background:var(--line)"></span>
-  <button id="bCopy" class="primary">Bild kopieren</button>
+  <button id="bXlsx" class="primary">Excel (.xlsx)</button>
+  <button id="bCopy">Bild kopieren</button>
   <button id="bPng">PNG</button>
   <button id="bSvg">SVG</button>
 </header>
@@ -62,6 +67,8 @@
       <div class="opts">
         <label>Breite (px) <input type="number" id="width" min="500" max="2400" step="50"></label>
         <label><input type="checkbox" id="showDates"> Datum unter Beschriftung</label>
+        <label><input type="checkbox" id="workdays"> Nur Werktage (Mo–Fr) für Verknüpfungen</label>
+        <label><input type="checkbox" id="hideInactive"> Entfallene Schritte ausblenden</label>
       </div>
     </div>
 
@@ -72,7 +79,7 @@
         <tbody id="rows"></tbody>
       </table>
       <p style="margin:8px 0 0"><button id="bAdd">+ Vorgang</button> <button id="bAddMs">+ Meilenstein</button></p>
-      <div class="hint">Meilenstein: nur das Startdatum zählt. Der Plan wird automatisch auf volle Monate skaliert.</div>
+      <div class="hint">Meilenstein: nur das Startdatum zählt. Mit <b>„Folgt auf“</b> wird ein Schritt an den Vorgänger gekoppelt (Start = Ende des Vorgängers + Versatz). Mit <b>Bedingung</b> läuft er nur bei „Go“ bzw. „No-Go“ des Vorgängers; stellst du das <b>Ergebnis</b> um, entfallen die abhängigen Zweige automatisch.</div>
     </div>
 
     <div class="card" style="margin-top:16px">
@@ -89,8 +96,8 @@
       <h2>Vorschau</h2>
       <div id="preview"></div>
       <div class="hint">
-        <b>Für Excel:</b> „Bild kopieren“ klicken und in Excel mit <b>Strg+V</b> einfügen – oder „PNG“/„SVG“ herunterladen und
-        über <b>Einfügen → Grafiken → Bilder</b> einfügen (SVG bleibt scharf und skalierbar).
+        <b>Für Excel (bearbeitbar):</b> „Excel (.xlsx)“ erzeugt den Plan aus Zellen mit Formeln und bedingter Formatierung –
+        Datum, Dauer und Verknüpfungen lassen sich in Excel ändern, die Balken folgen. Als <b>statisches Bild</b>: „Bild kopieren“ (Strg+V in Excel) oder PNG/SVG über Einfügen → Grafiken → Bilder.
         Dein Plan wird automatisch im Browser gespeichert; über „Speichern/Laden“ sicherst du ihn als Datei.
       </div>
     </div>
@@ -108,48 +115,96 @@ const COLORS = {
   rot:    {fill:"#fbd9d6", stroke:"#d93c30", solid:"#d93c30"}
 };
 const MONTHS = ["Jan","Feb","Mär","Apr","Mai","Jun","Jul","Aug","Sep","Okt","Nov","Dez"];
+const COND_LABEL = {always:"immer", go:"Go", nogo:"No-Go"};
+const RES_LABEL  = {open:"offen", go:"Go", nogo:"No-Go"};
 const LS_KEY = "projektplan-tool-v1";
 
-const DEFAULT = () => ({
-  title: "Bereinigter Bestand Ende Januar in Sikas, falls der Gateway-Test gelingt",
-  subtitle: "Projektplan Textbausteine, Dezember 2026 bis April 2027 (Stand 04.12.2026)",
-  width: 900, showDates: true,
-  rows: [
-    {name:"Kick-off (mind. 80 % der WTMs)", start:"2026-12-07", end:"2026-12-18", kind:"bar", color:"grau", bold:false},
-    {name:"USU/Sprinklr-Anbindung Prod.", start:"2026-12-07", end:"2026-12-11", kind:"bar", color:"grau", bold:false},
-    {name:"Test Gateway-Fix", start:"2026-12-14", end:"2026-12-18", kind:"bar", color:"orange", bold:false},
-    {name:"Go/No-Go Gateway", start:"2026-12-18", end:"2026-12-18", kind:"milestone", color:"orange", bold:true},
-    {name:"Nutzungsreport fertigstellen", start:"2026-12-07", end:"2027-01-15", kind:"bar", color:"grau", bold:false},
-    {name:"Löschregel mit WTMs", start:"2027-01-04", end:"2027-01-15", kind:"bar", color:"grau", bold:false},
-    {name:"Struktur: Pre-/Postpaid trennen", start:"2026-12-21", end:"2027-01-29", kind:"bar", color:"grau", bold:false},
-    {name:"Duplikate und Altbestand löschen", start:"2027-01-18", end:"2027-01-29", kind:"bar", color:"grau", bold:false},
-    {name:"Bereinigter Bestand in Sikas", start:"2027-01-29", end:"2027-01-29", kind:"milestone", color:"blau", bold:true},
-    {name:"Inhaltliche Optimierung", start:"2027-02-01", end:"2027-04-30", kind:"bar", color:"grau", bold:false}
-  ],
-  markers: [{date:"2027-01-29", label:""}]
-});
-
-let plan = load() || DEFAULT();
-
-/* ---------- Datum ---------- */
+/* ---------- Datum / Terminlogik ---------- */
 const DAY = 864e5;
 const parse = s => { const m = /^(\d{4})-(\d\d)-(\d\d)$/.exec(s||""); return m ? Date.UTC(+m[1], +m[2]-1, +m[3]) : NaN; };
+const iso = t => new Date(t).toISOString().slice(0,10);
 const fmt = s => { const t = parse(s); if (isNaN(t)) return ""; const d = new Date(t);
   return String(d.getUTCDate()).padStart(2,"0")+"."+String(d.getUTCMonth()+1).padStart(2,"0")+"."+String(d.getUTCFullYear()).slice(2); };
 const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const uid = () => "r" + Math.random().toString(36).slice(2, 8);
+const isWork = t => { const w = new Date(t).getUTCDay(); return w !== 0 && w !== 6; };
+function addWork(t, n) { const s = Math.sign(n); let k = Math.abs(n); while (k > 0) { t += s*DAY; if (isWork(t)) k--; } return t; }
+function countDur(s, e, wd) { if (isNaN(s) || isNaN(e) || e < s) return 1; let n = 0;
+  for (let t = s; t <= e; t += DAY) if (!wd || isWork(t)) n++; return Math.max(1, n); }
+
+/* Berechnet Termine, Aktivität (Go/No-Go-Zweige) und "bedingt"-Status */
+function schedule(p) {
+  const byId = new Map(p.rows.map(r => [r.id, r])), out = new Map();
+  const wd = !!p.workdays;
+  function calc(r, stack) {
+    if (out.has(r.id)) return out.get(r.id);
+    const ms = r.kind === "milestone", pr = r.dep && r.dep !== r.id && byId.get(r.dep);
+    let res;
+    if (pr && !stack.has(pr.id)) {
+      stack.add(r.id);
+      const a = calc(pr, stack);
+      const lag = +r.lag || 0;
+      const start = ms ? (wd ? addWork(a.end, lag) : a.end + lag*DAY)
+                       : (wd ? addWork(a.end, 1+lag) : a.end + (1+lag)*DAY);
+      const dur = Math.max(1, +r.dur || 1);
+      const end = ms ? start : (wd ? addWork(start, dur-1) : start + (dur-1)*DAY);
+      const cond = r.cond || "always";
+      res = { start, end, dep: pr.id,
+        active: a.active && (cond === "always" || a.result === "open" || a.result === cond),
+        pending: a.pending || (cond !== "always" && a.result === "open"), result: r.result || "open" };
+    } else {
+      const start = parse(r.start), end = ms ? start : (parse(r.end) || start);
+      res = { start, end, dep: "", active: true, pending: false, result: r.result || "open" };
+    }
+    out.set(r.id, res); return res;
+  }
+  p.rows.forEach(r => calc(r, new Set()));
+  return out;
+}
+/* Schreibt berechnete Termine abhängiger Vorgänge in die Zeilen zurück */
+function applySchedule(p) {
+  const S = schedule(p);
+  p.rows.forEach(r => { const x = S.get(r.id);
+    if (x.dep && !isNaN(x.start)) { r.start = iso(x.start); r.end = iso(x.end); } });
+  return S;
+}
+
+function DEFAULT() {
+  const R = (name, start, end, kind, color, bold) => ({id:uid(), name, start, end, kind, color, bold, dep:"", lag:0, cond:"always", result:"open"});
+  const r = [
+    R("Kick-off (mind. 80 % der WTMs)", "2026-12-07", "2026-12-18", "bar", "grau", false),
+    R("USU/Sprinklr-Anbindung Prod.", "2026-12-07", "2026-12-11", "bar", "grau", false),
+    R("Test Gateway-Fix", "2026-12-14", "2026-12-18", "bar", "orange", false),
+    R("Go/No-Go Gateway", "2026-12-18", "2026-12-18", "milestone", "orange", true),
+    R("Nutzungsreport fertigstellen", "2026-12-07", "2027-01-15", "bar", "grau", false),
+    R("Löschregel mit WTMs", "2027-01-04", "2027-01-15", "bar", "grau", false),
+    R("Struktur: Pre-/Postpaid trennen", "2026-12-21", "2027-01-29", "bar", "grau", false),
+    R("Duplikate und Altbestand löschen", "2027-01-18", "2027-01-29", "bar", "grau", false),
+    R("Bereinigter Bestand in Sikas", "2027-01-29", "2027-01-29", "milestone", "blau", true),
+    R("Inhaltliche Optimierung", "2027-02-01", "2027-04-30", "bar", "grau", false)
+  ];
+  const link = (i, j, cond) => { r[i].dep = r[j].id; r[i].cond = cond || "always";
+    r[i].dur = r[i].kind === "milestone" ? 1 : countDur(parse(r[i].start), parse(r[i].end), true); };
+  link(2, 1); link(3, 2); link(6, 3, "go"); link(8, 6); link(9, 8);
+  r[3].result = "go";
+  return { title: "Bereinigter Bestand Ende Januar in Sikas, falls der Gateway-Test gelingt",
+    subtitle: "Projektplan Textbausteine, Dezember 2026 bis April 2027 (Stand 04.12.2026)",
+    width: 900, showDates: true, workdays: true, hideInactive: false, rows: r, markers: [{date:"2027-01-29", label:""}] };
+}
+
+let plan = load() || DEFAULT();
 
 /* ---------- SVG-Rendering ---------- */
 function buildSVG(p) {
   const W = Math.max(500, +p.width || 900);
-  const rows = p.rows.filter(r => !isNaN(parse(r.start)));
+  const S = schedule(p);
+  const rows = p.rows.filter(r => { const x = S.get(r.id); return !isNaN(x.start) && (!p.hideInactive || x.active); });
   const FONT = "Segoe UI, system-ui, Arial, sans-serif";
   const titleH = (p.title || p.subtitle) ? 64 : 12, headH = 36, rowH = p.showDates ? 44 : 34;
   const labelW = Math.round(W * 0.34), chartX = labelW + 18, chartR = W - 14, chartW = chartR - chartX;
 
-  // Zeitraum auf volle Monate
   let tmin = Infinity, tmax = -Infinity;
-  rows.forEach(r => { const s = parse(r.start); const e = r.kind==="milestone" ? s : Math.max(s, parse(r.end)||s);
-    tmin = Math.min(tmin, s); tmax = Math.max(tmax, e); });
+  rows.forEach(r => { const x = S.get(r.id); tmin = Math.min(tmin, x.start); tmax = Math.max(tmax, x.end); });
   p.markers.forEach(m => { const t = parse(m.date); if (!isNaN(t)) { tmin = Math.min(tmin,t); tmax = Math.max(tmax,t); } });
   if (!isFinite(tmin)) { const n = new Date(); tmin = tmax = Date.UTC(n.getUTCFullYear(), n.getUTCMonth(), 1); }
   const d0 = new Date(tmin), d1 = new Date(tmax);
@@ -164,7 +219,6 @@ function buildSVG(p) {
   if (p.title)    o += `<text x="14" y="30" font-size="19" font-weight="700" fill="#1f2328">${esc(p.title)}</text>`;
   if (p.subtitle) o += `<text x="14" y="51" font-size="12.5" fill="#656d76">${esc(p.subtitle)}</text>`;
 
-  // Monatsraster
   const months = [];
   for (let t = rs; t < re; ) { const d = new Date(t); months.push({t, label: MONTHS[d.getUTCMonth()]+" "+String(d.getUTCFullYear()).slice(2)});
     t = Date.UTC(d.getUTCFullYear(), d.getUTCMonth()+1, 1); }
@@ -177,25 +231,44 @@ function buildSVG(p) {
   o += `<line x1="${chartR}" y1="${titleH+8}" x2="${chartR}" y2="${bottom}" stroke="#e1e4e8"/>`;
   o += `<line x1="${chartX}" y1="${top}" x2="${chartR}" y2="${top}" stroke="#bfc4ca" stroke-width="2"/>`;
 
+  // Geometrie
+  const geo = {};
+  rows.forEach((r, i) => {
+    const x = S.get(r.id), cy = top + i*rowH + rowH/2;
+    if (r.kind === "milestone") { const c = X(x.start + DAY/2); geo[r.id] = {x0:c-9, x1:c+9, cy}; }
+    else { let x0 = X(x.start), x1 = X(x.end + DAY); if (x1 - x0 < 14) { const m = (x0+x1)/2; x0 = m-7; x1 = m+7; } geo[r.id] = {x0, x1, cy}; }
+  });
+
+  // Verknüpfungspfeile
+  rows.forEach(r => {
+    const x = S.get(r.id), a = geo[x.dep], b = geo[r.id]; if (!a || !b || a.cy === b.cy) return;
+    const xe = a.x1, ye = a.cy, xs = b.x0 - 1, ys = b.cy, dir = ys > ye ? 1 : -1;
+    const pts = xs >= xe + 14 ? [[xe,ye],[xe+7,ye],[xe+7,ys],[xs,ys]]
+      : [[xe,ye],[xe+7,ye],[xe+7,ye+dir*rowH/2],[xs-9,ye+dir*rowH/2],[xs-9,ys],[xs,ys]];
+    const cond = r.cond || "always", op = x.active ? 1 : 0.35;
+    o += `<polyline points="${pts.map(q => q.join(",")).join(" ")}" fill="none" stroke="#6b7380" stroke-width="1.2" opacity="${op}"${cond!=="always"?' stroke-dasharray="4 3"':""}/>`;
+    o += `<polygon points="${xs},${ys} ${xs-6},${ys-3.5} ${xs-6},${ys+3.5}" fill="#6b7380" opacity="${op}"/>`;
+    if (cond !== "always") o += `<text x="${xs-11}" y="${ys-5}" font-size="10" fill="#6b7380" text-anchor="end" opacity="${op}">bei ${COND_LABEL[cond]}</text>`;
+  });
+
   // Vorgänge
   rows.forEach((r, i) => {
-    const y = top + i * rowH, cy = y + rowH/2;
-    const c = COLORS[r.color] || COLORS.grau, s = parse(r.start), ms = r.kind === "milestone";
-    const e = ms ? s : Math.max(s, parse(r.end) || s);
-    const ty = p.showDates ? y + 19 : cy + 5;
-    o += `<text x="14" y="${ty}" font-size="14.5" font-weight="${r.bold?700:400}" fill="#1f2328">${esc(r.name)}</text>`;
-    if (p.showDates) o += `<text x="14" y="${y+36}" font-size="12" fill="#656d76">${ms ? fmt(r.start) : fmt(r.start)+" - "+fmt(r.end||r.start)}</text>`;
+    const x = S.get(r.id), g = geo[r.id], y = top + i*rowH, cy = g.cy, c = COLORS[r.color] || COLORS.grau, ms = r.kind === "milestone";
+    const ty = p.showDates ? y + 19 : cy + 5, fade = x.active ? 1 : 0.4;
+    const deco = x.active ? "" : ' text-decoration="line-through"';
+    o += `<text x="14" y="${ty}" font-size="14.5" font-weight="${r.bold?700:400}" fill="#1f2328" opacity="${fade}"${deco}>${esc(r.name)}</text>`;
+    if (p.showDates) o += `<text x="14" y="${y+36}" font-size="12" fill="#656d76" opacity="${fade}">${ms ? fmt(r.start) : fmt(r.start)+" - "+fmt(r.end||r.start)}</text>`;
     if (ms) {
-      const x = X(s + DAY/2), k = 9;
-      o += `<polygon points="${x},${cy-k} ${x+k},${cy} ${x},${cy+k} ${x-k},${cy}" fill="${c.solid}"/>`;
+      const cx = (g.x0+g.x1)/2, k = 9;
+      o += `<polygon points="${cx},${cy-k} ${cx+k},${cy} ${cx},${cy+k} ${cx-k},${cy}" fill="${x.active?c.solid:"#fff"}" ${x.active?"":'stroke="#aaa" stroke-dasharray="3 2"'} opacity="${x.pending?0.55:1}"/>`;
+      if (x.result !== "open" && x.active) o += `<text x="${cx+k+5}" y="${cy+4}" font-size="11" font-weight="700" fill="${x.result==="go"?"#2e9e4f":"#d93c30"}">${RES_LABEL[x.result]}</text>`;
     } else {
-      let x0 = X(s), x1 = X(e + DAY); const w = Math.max(14, x1 - x0);
-      if (x1 - x0 < 14) x0 = (x0+x1)/2 - 7;
-      o += `<rect x="${x0}" y="${cy-8}" width="${w}" height="16" rx="8" fill="${c.fill}" stroke="${c.stroke}" stroke-width="1.2"/>`;
+      const st = x.active ? (x.pending ? `fill="${c.fill}" fill-opacity=".5" stroke="${c.stroke}" stroke-dasharray="4 2"` : `fill="${c.fill}" stroke="${c.stroke}"`)
+                          : `fill="none" stroke="#aaa" stroke-dasharray="3 2"`;
+      o += `<rect x="${g.x0}" y="${cy-8}" width="${g.x1-g.x0}" height="16" rx="8" ${st} stroke-width="1.2"/>`;
     }
   });
 
-  // Markierungslinien
   p.markers.forEach(m => {
     const t = parse(m.date); if (isNaN(t)) return;
     const x = X(t + DAY/2);
@@ -207,24 +280,55 @@ function buildSVG(p) {
 
 /* ---------- UI ---------- */
 const $ = id => document.getElementById(id);
-function refresh() { $("preview").innerHTML = buildSVG(plan); persist(); }
+function refresh() { applySchedule(plan); syncDependent(); updateDepOptions(); $("preview").innerHTML = buildSVG(plan); persist(); }
 function persist() { try { localStorage.setItem(LS_KEY, JSON.stringify(plan)); } catch(e){} }
-function load() { try { const j = JSON.parse(localStorage.getItem(LS_KEY)); return valid(j) ? j : null; } catch(e){ return null; } }
+function load() { try { const j = JSON.parse(localStorage.getItem(LS_KEY)); return valid(j) ? normalize(j) : null; } catch(e){ return null; } }
 function valid(j) { return j && Array.isArray(j.rows) && Array.isArray(j.markers||[]); }
-function normalize(j) { const d = DEFAULT(); return Object.assign({}, d, j, {markers: j.markers || []}); }
-
+function normalize(j) {
+  const p = Object.assign({}, DEFAULT(), j, {markers: j.markers || []});
+  p.rows = p.rows.map(r => Object.assign({id:uid(), dep:"", lag:0, cond:"always", result:"open"}, r));
+  if (j.workdays === undefined) p.workdays = false;
+  return p;
+}
 function opts(list, cur) { return list.map(v => `<option${v===cur?" selected":""}>${v}</option>`).join(""); }
+function depOptions(r) {
+  return `<option value="">– keine –</option>` + plan.rows.filter(o => o.id !== r.id).map(o =>
+    `<option value="${o.id}"${o.id===r.dep?" selected":""}>${plan.rows.indexOf(o)+1}. ${esc(o.name).slice(0,40)}</option>`).join("");
+}
+const sel = (k, cur, list) => `<select data-k="${k}">${list.map(([v,l]) => `<option value="${v}"${v===cur?" selected":""}>${l}</option>`).join("")}</select>`;
 
 function renderRows() {
-  $("rows").innerHTML = plan.rows.map((r, i) => `<tr data-i="${i}">
+  $("rows").innerHTML = plan.rows.map((r, i) => { const dep = !!r.dep; return `<tr data-i="${i}" class="main">
     <td><input type="text" data-k="name" value="${esc(r.name)}"></td>
-    <td><input type="date" data-k="start" value="${r.start}"></td>
+    <td><input type="date" data-k="start" value="${r.start}" ${dep?"disabled title=\"Ergibt sich aus dem Vorgänger\"":""}></td>
     <td><input type="date" data-k="end" value="${r.kind==="milestone" ? "" : r.end}" ${r.kind==="milestone"?"disabled":""}></td>
     <td><select data-k="kind"><option value="bar"${r.kind==="bar"?" selected":""}>Balken</option><option value="milestone"${r.kind==="milestone"?" selected":""}>Meilenstein</option></select></td>
     <td><select data-k="color">${opts(Object.keys(COLORS), r.color)}</select></td>
     <td><input type="checkbox" data-k="bold" ${r.bold?"checked":""}></td>
     <td class="rowbtns"><button class="ic" data-a="up" title="nach oben">↑</button><button class="ic" data-a="down" title="nach unten">↓</button><button class="ic" data-a="dup" title="duplizieren">⧉</button><button class="ic" data-a="del" title="löschen">✕</button></td>
-  </tr>`).join("");
+  </tr>
+  <tr data-i="${i}" class="dep"><td colspan="7">
+    <span>↳ Folgt auf</span> <select data-k="dep">${depOptions(r)}</select>
+    <span class="d" ${dep?"":"hidden"}>Versatz <input type="number" data-k="lag" value="${r.lag||0}" style="width:58px"> Tage ·
+      Bedingung ${sel("cond", r.cond||"always", [["always","immer"],["go","nur bei Go"],["nogo","nur bei No-Go"]])}</span>
+    <span class="res">· Ergebnis dieses Schritts ${sel("result", r.result||"open", [["open","offen"],["go","Go"],["nogo","No-Go"]])}</span>
+  </td></tr>`; }).join("");
+}
+function syncDependent() {
+  const S = schedule(plan);
+  document.querySelectorAll("#rows tr.main").forEach(tr => {
+    const r = plan.rows[+tr.dataset.i], x = r && S.get(r.id);
+    if (!x || !x.dep) return;
+    const s = tr.querySelector('[data-k=start]'), e = tr.querySelector('[data-k=end]');
+    if (s && document.activeElement !== s) s.value = r.start;
+    if (e && document.activeElement !== e && r.kind !== "milestone") e.value = r.end;
+  });
+}
+function updateDepOptions() {
+  document.querySelectorAll('#rows select[data-k=dep]').forEach(s => {
+    if (document.activeElement === s) return;
+    const r = plan.rows[+s.closest("tr").dataset.i]; if (r) s.innerHTML = depOptions(r);
+  });
 }
 function renderMarkers() {
   $("markers").innerHTML = plan.markers.map((m, i) => `<tr data-i="${i}">
@@ -235,23 +339,34 @@ function renderMarkers() {
 function renderAll() {
   $("title").value = plan.title; $("subtitle").value = plan.subtitle;
   $("width").value = plan.width; $("showDates").checked = !!plan.showDates;
+  $("workdays").checked = !!plan.workdays; $("hideInactive").checked = !!plan.hideInactive;
   renderRows(); renderMarkers(); refresh();
 }
 
 ["title","subtitle"].forEach(k => $(k).addEventListener("input", e => { plan[k] = e.target.value; refresh(); }));
 $("width").addEventListener("input", e => { plan.width = +e.target.value || 900; refresh(); });
-$("showDates").addEventListener("change", e => { plan.showDates = e.target.checked; refresh(); });
+["showDates","workdays","hideInactive"].forEach(k => $(k).addEventListener("change", e => { plan[k] = e.target.checked; refresh(); }));
 
 function tableEvents(id, listKey, rerender) {
   const tb = $(id);
   const handler = e => {
     const tr = e.target.closest("tr"); if (!tr) return;
     const i = +tr.dataset.i, item = plan[listKey][i], k = e.target.dataset.k;
-    if (!k) return;
-    item[k] = e.target.type === "checkbox" ? e.target.checked : e.target.value;
-    if (k === "kind") { if (item.kind === "milestone") item.end = item.start; rerender(); }
-    if (k === "start" && item.kind === "milestone") item.end = item.start;
-    if (k === "start" && listKey === "rows" && item.kind === "bar" && (!item.end || item.end < item.start)) { item.end = item.start; rerender(); }
+    if (!k || !item) return;
+    const wasDep = !!item.dep;
+    item[k] = e.target.type === "checkbox" ? e.target.checked : e.target.type === "number" ? (+e.target.value || 0) : e.target.value;
+    if (listKey === "rows") {
+      applySchedule(plan);
+      if (k === "dep") {
+        if (item.dep && !wasDep) item.dur = item.kind === "milestone" ? 1 : countDur(parse(item.start), parse(item.end), plan.workdays);
+        if (!item.dep) { item.cond = "always"; item.lag = 0; }
+        rerender();
+      }
+      if (k === "end" && item.dep) item.dur = countDur(parse(item.start), parse(item.end), plan.workdays);
+      if (k === "kind") { if (item.kind === "milestone") { item.end = item.start; item.dur = 1; } rerender(); }
+      if (k === "start" && item.kind === "milestone") item.end = item.start;
+      if (k === "start" && item.kind === "bar" && !item.dep && (!item.end || item.end < item.start)) { item.end = item.start; rerender(); }
+    }
     refresh();
   };
   tb.addEventListener("input", handler);
@@ -259,8 +374,8 @@ function tableEvents(id, listKey, rerender) {
   tb.addEventListener("click", e => {
     const b = e.target.closest("button[data-a]"); if (!b) return;
     const i = +b.closest("tr").dataset.i, L = plan[listKey], a = b.dataset.a;
-    if (a === "del") L.splice(i, 1);
-    if (a === "dup") L.splice(i+1, 0, {...L[i]});
+    if (a === "del") { const gone = L.splice(i, 1)[0]; if (listKey === "rows") plan.rows.forEach(r => { if (r.dep === gone.id) { r.dep = ""; r.cond = "always"; } }); }
+    if (a === "dup") L.splice(i+1, 0, {...L[i], id: uid(), dep: L[i].dep});
     if (a === "up" && i > 0) [L[i-1], L[i]] = [L[i], L[i-1]];
     if (a === "down" && i < L.length-1) [L[i+1], L[i]] = [L[i], L[i+1]];
     rerender(); refresh();
@@ -270,8 +385,9 @@ tableEvents("rows", "rows", renderRows);
 tableEvents("markers", "markers", renderMarkers);
 
 function lastDate() { const l = plan.rows[plan.rows.length-1]; return l ? (l.end || l.start) : new Date().toISOString().slice(0,10); }
-$("bAdd").onclick = () => { const d = lastDate(); plan.rows.push({name:"Neuer Vorgang", start:d, end:d, kind:"bar", color:"grau", bold:false}); renderRows(); refresh(); };
-$("bAddMs").onclick = () => { const d = lastDate(); plan.rows.push({name:"Meilenstein", start:d, end:d, kind:"milestone", color:"blau", bold:true}); renderRows(); refresh(); };
+const newRow = o => Object.assign({id:uid(), dep:"", lag:0, cond:"always", result:"open"}, o);
+$("bAdd").onclick = () => { const d = lastDate(); plan.rows.push(newRow({name:"Neuer Vorgang", start:d, end:d, kind:"bar", color:"grau", bold:false})); renderRows(); refresh(); };
+$("bAddMs").onclick = () => { const d = lastDate(); plan.rows.push(newRow({name:"Meilenstein", start:d, end:d, kind:"milestone", color:"blau", bold:true})); renderRows(); refresh(); };
 $("bAddMk").onclick = () => { plan.markers.push({date: lastDate(), label:""}); renderMarkers(); refresh(); };
 
 /* ---------- Dateien / Export ---------- */
@@ -307,6 +423,152 @@ $("bCopy").onclick = async () => {
     toast("Bild kopiert – in Excel mit Strg+V einfügen");
   } catch(e) { alert("Kopieren wird von diesem Browser nicht unterstützt. Bitte „PNG“ herunterladen und in Excel über Einfügen → Bilder einfügen."); }
 };
+
+/* ---------- Excel-Export (.xlsx, ohne Bibliothek) ---------- */
+const CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+function crc32(b) { let c = 0xFFFFFFFF; for (let i = 0; i < b.length; i++) c = CRC[(c ^ b[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; }
+function zip(files) {
+  const enc = new TextEncoder(), parts = [], central = []; let off = 0;
+  const u16 = n => [n & 255, (n >> 8) & 255], u32 = n => [n & 255, (n >>> 8) & 255, (n >>> 16) & 255, (n >>> 24) & 255];
+  for (const f of files) {
+    const name = enc.encode(f.name), data = enc.encode(f.data), crc = crc32(data), sz = data.length;
+    const common = [...u16(20), ...u16(0x0800), ...u16(0), ...u16(0), ...u16(0x21), ...u32(crc), ...u32(sz), ...u32(sz), ...u16(name.length), ...u16(0)];
+    const lh = new Uint8Array([0x50,0x4b,3,4, ...common]);
+    central.push(new Uint8Array([0x50,0x4b,1,2, ...u16(20), ...common.slice(0,22), ...common.slice(22), ...u16(0), ...u16(0), ...u16(0), ...u32(0), ...u32(off)]), name);
+    parts.push(lh, name, data); off += lh.length + name.length + sz;
+  }
+  const cdSize = central.reduce((a, b) => a + b.length, 0);
+  const end = new Uint8Array([0x50,0x4b,5,6, 0,0,0,0, ...u16(files.length), ...u16(files.length), ...u32(cdSize), ...u32(off), 0,0]);
+  return new Blob([...parts, ...central, end], {type:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"});
+}
+const colName = n => { let s = ""; for (; n > 0; n = Math.floor((n-1)/26)) s = String.fromCharCode(65 + (n-1) % 26) + s; return s; };
+const serial = t => t / DAY + 25569;
+
+function buildXlsxFiles(p) {
+  const S = applySchedule(p), wd = !!p.workdays, rows = p.rows;
+  const SPARE = 5, N = rows.length + SPARE, R0 = 7, RL = R0 + N - 1, G0 = 13, colors = Object.keys(COLORS);
+  let tmin = Infinity, tmax = -Infinity;
+  rows.forEach(r => { const x = S.get(r.id); if (!isNaN(x.start)) { tmin = Math.min(tmin, x.start); tmax = Math.max(tmax, x.end); } });
+  const mk = p.markers.map(m => parse(m.date)).filter(t => !isNaN(t)).slice(0, 3);
+  mk.forEach(t => { tmin = Math.min(tmin, t); tmax = Math.max(tmax, t); });
+  if (!isFinite(tmin)) tmin = tmax = parse(iso(Date.now()));
+  const step = (tmax - tmin) / DAY <= 50 ? 1 : 7;
+  const first = step === 1 ? tmin : tmin - ((new Date(tmin).getUTCDay() + 6) % 7) * DAY;
+  const ncol = Math.min(400, Math.floor((tmax - first) / DAY / step) + 3), GL = G0 + ncol - 1;
+
+  const grid = {};  // Zeile -> Zellen
+  const put = (row, xml) => (grid[row] = grid[row] || []).push(xml);
+  const T = (ref, txt, s = 0) => `<c r="${ref}" s="${s}" t="inlineStr"><is><t xml:space="preserve">${esc(txt)}</t></is></c>`;
+  const Nm = (ref, v, s = 0) => `<c r="${ref}" s="${s}"><v>${v}</v></c>`;
+  const F = (ref, f, v, s = 0, str = false) => `<c r="${ref}" s="${s}"${str ? ' t="str"' : ""}><f>${esc(f)}</f><v>${esc(v)}</v></c>`;
+  const B = (ref, s) => `<c r="${ref}" s="${s}"/>`;
+
+  put(1, T("A1", p.title || "Projektplan", 1));
+  put(2, T("A2", p.subtitle || "", 2));
+  put(3, T("B3", "Markierungslinien (Datum):", 0));
+  ["E","F","G"].forEach((c, i) => put(3, mk[i] != null ? Nm(c+"3", serial(mk[i]), 4) : B(c+"3", 4)));
+  put(4, T("B4", "Dieser Plan ist editierbar: Daten, Dauer, „Folgt auf“, Bedingung und Ergebnis ändern – die Balken passen sich an.", 2));
+  ["Nr.","Vorgang","Art","Farbe","Start","Ende","Dauer (Tage)","Folgt auf (Nr.)","Versatz (Tage)","Bedingung","Ergebnis","Aktiv"]
+    .forEach((h, i) => put(6, T(colName(i+1)+"6", h, 3)));
+  for (let c = 0; c < ncol; c++) {
+    const cl = colName(G0 + c), t = first + c * step * DAY, d = new Date(t), pv = new Date(t - step * DAY);
+    if (c === 0 || d.getUTCMonth() !== pv.getUTCMonth()) put(5, T(cl+"5", MONTHS[d.getUTCMonth()] + " " + String(d.getUTCFullYear()).slice(2), 7));
+    put(6, c === 0 ? Nm(cl+"6", serial(t), 5) : F(cl+"6", `${colName(G0+c-1)}6+${step}`, serial(t), 5));
+  }
+
+  const lastRng = col => `$${col}$${R0}:$${col}${RL}`;
+  const OFF = col => `OFFSET($${col}$6,H`; // + row
+  rows.concat(Array(SPARE).fill(null)).forEach((r, i) => {
+    const x = R0 + i, S_ = r && S.get(r.id), ms = r && r.kind === "milestone";
+    const pi = r && r.dep ? rows.findIndex(o => o.id === r.dep) : -1, dep = pi >= 0 && pi !== i;
+    const off = col => `OFFSET($${col}$6,H${x},0)`;
+    put(x, Nm("A"+x, i+1, 9));
+    put(x, r ? T("B"+x, r.name, r.bold ? 7 : 8) : B("B"+x, 8));
+    put(x, T("C"+x, r ? (ms ? "Meilenstein" : "Balken") : "Balken", 9));
+    put(x, T("D"+x, r ? r.color : "grau", 9));
+    if (!r) { ["E","F","G","H","I","J"].forEach(c => put(x, B(c+x, c==="E"||c==="F" ? 4 : 9))); put(x, T("K"+x, "offen", 9)); }
+    else {
+      const startF = `IF(C${x}="Meilenstein",${wd ? `WORKDAY(${off("F")},I${x})` : `${off("F")}+I${x}`},${wd ? `WORKDAY(${off("F")},1+I${x})` : `${off("F")}+1+I${x}`})`;
+      put(x, dep ? F("E"+x, startF, serial(S_.start), 4) : Nm("E"+x, serial(S_.start), 4));
+      if (dep) put(x, F("F"+x, `IF(C${x}="Meilenstein",E${x},${wd ? `WORKDAY(E${x},G${x}-1)` : `E${x}+G${x}-1`})`, serial(S_.end), 4));
+      else put(x, ms ? F("F"+x, `E${x}`, serial(S_.end), 4) : Nm("F"+x, serial(S_.end), 4));
+      if (dep) put(x, Nm("G"+x, ms ? 1 : Math.max(1, +r.dur || 1), 9));
+      else put(x, ms ? Nm("G"+x, 1, 9) : F("G"+x, wd ? `NETWORKDAYS(E${x},F${x})` : `F${x}-E${x}+1`, countDur(S_.start, S_.end, wd), 9));
+      put(x, dep ? Nm("H"+x, pi+1, 9) : B("H"+x, 9));
+      put(x, dep ? Nm("I"+x, +r.lag || 0, 9) : B("I"+x, 9));
+      put(x, dep ? T("J"+x, COND_LABEL[r.cond || "always"], 9) : B("J"+x, 9));
+      put(x, T("K"+x, RES_LABEL[r.result || "open"], 9));
+    }
+    const act = `IF(H${x}="",1,IF(${off("L")}=0,0,IF(OR(J${x}="immer",J${x}="",${off("K")}="offen",${off("K")}="",${off("K")}=J${x}),1,0)))`;
+    put(x, F("L"+x, act, S_ && !S_.active ? 0 : 1, 9));
+    for (let c = 0; c < ncol; c++) {
+      const cl = colName(G0 + c), t = first + c * step * DAY;
+      const hit = ms && S_.start >= t && S_.start < t + step * DAY;
+      put(x, F(cl+x, `IF(AND($C${x}="Meilenstein",$E${x}>=${cl}$6,$E${x}<${cl}$6+${step}),"◆","")`, hit ? "◆" : "", 6, true));
+    }
+  });
+
+  const rowXml = Object.keys(grid).map(Number).sort((a, b) => a - b)
+    .map(r => `<row r="${r}"${r === 6 ? ' ht="42" customHeight="1"' : ""}>${grid[r].join("")}</row>`).join("");
+
+  // Bedingte Formatierung
+  let prio = 1; const gridRng = `${colName(G0)}${R0}:${colName(GL)}${RL}`, g = colName(G0);
+  const per = `${g}$6+${step}-1>=$E${R0},${g}$6<=$F${R0}`;
+  const rule = (dxf, f) => `<cfRule type="expression" dxfId="${dxf}" priority="${prio++}"><formula>${esc(f)}</formula></cfRule>`;
+  const mkRule = ["E","F","G"].map(c => `AND(ISNUMBER($${c}$3),$${c}$3>=${g}$6,$${c}$3<${g}$6+${step})`).join(",");
+  let cf = `<conditionalFormatting sqref="${gridRng}">`;
+  colors.forEach((c, i) => cf += rule(i, `AND($C${R0}="Balken",$L${R0}=1,$D${R0}="${c}",${per})`));
+  cf += rule(10, `AND($C${R0}="Balken",$L${R0}=0,${per})`);
+  colors.forEach((c, i) => cf += rule(5 + i, `AND($C${R0}="Meilenstein",$L${R0}=1,$D${R0}="${c}")`));
+  cf += rule(11, `AND($C${R0}="Meilenstein",$L${R0}=0)`) + rule(12, `OR(${mkRule})`) + `</conditionalFormatting>`;
+  cf += `<conditionalFormatting sqref="B${R0}:B${RL}">` + rule(13, `$L${R0}=0`) + `</conditionalFormatting>`;
+
+  const dv = (rng, list) => `<dataValidation type="list" allowBlank="1" showErrorMessage="1" sqref="${rng}"><formula1>"${list}"</formula1></dataValidation>`;
+  const dvs = `<dataValidations count="4">${dv(`C${R0}:C${RL}`, "Balken,Meilenstein")}${dv(`D${R0}:D${RL}`, colors.join(","))}${dv(`J${R0}:J${RL}`, "immer,Go,No-Go")}${dv(`K${R0}:K${RL}`, "offen,Go,No-Go")}</dataValidations>`;
+
+  const colsXml = `<cols><col min="1" max="1" width="5" customWidth="1"/><col min="2" max="2" width="38" customWidth="1"/><col min="3" max="4" width="12" customWidth="1"/><col min="5" max="6" width="10" customWidth="1"/><col min="7" max="9" width="9" customWidth="1"/><col min="10" max="11" width="10" customWidth="1"/><col min="12" max="12" width="6" customWidth="1"/><col min="${G0}" max="${GL}" width="${step === 1 ? 3.3 : 3.6}" customWidth="1"/></cols>`;
+  const NS = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"';
+  const sheet = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet ${NS}><sheetPr><pageSetUpPr fitToPage="1"/></sheetPr><dimension ref="A1:${colName(GL)}${RL}"/><sheetViews><sheetView workbookViewId="0" showGridLines="0"><pane xSplit="2" ySplit="6" topLeftCell="C7" activePane="bottomRight" state="frozen"/></sheetView></sheetViews><sheetFormatPr defaultRowHeight="15"/>${colsXml}<sheetData>${rowXml}</sheetData>${cf}${dvs}<pageMargins left="0.5" right="0.5" top="0.6" bottom="0.6" header="0.3" footer="0.3"/><pageSetup paperSize="9" orientation="landscape" fitToWidth="1" fitToHeight="0"/></worksheet>`;
+
+  const hex = c => "FF" + c.slice(1).toUpperCase();
+  const dxfs = colors.map(c => `<dxf><fill><patternFill><bgColor rgb="${hex(COLORS[c].stroke)}"/></patternFill></fill></dxf>`)
+    .concat(colors.map(c => `<dxf><font><color rgb="${hex(COLORS[c].solid)}"/></font></dxf>`))
+    .concat([`<dxf><fill><patternFill patternType="lightUp"><fgColor rgb="FFAAAAAA"/><bgColor rgb="FFFFFFFF"/></patternFill></fill></dxf>`,
+             `<dxf><font><color rgb="FFAAAAAA"/></font></dxf>`,
+             `<dxf><border><left style="dashed"><color rgb="FF1A4F8F"/></left></border></dxf>`,
+             `<dxf><font><strike/><color rgb="FF999999"/></font></dxf>`]);
+  const styles = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet ${NS}>
+<numFmts count="2"><numFmt numFmtId="164" formatCode="dd.mm.yy"/><numFmt numFmtId="165" formatCode="dd.mm."/></numFmts>
+<fonts count="5"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="16"/><name val="Calibri"/></font><font><sz val="10"/><color rgb="FF656D76"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font><font><sz val="8"/><name val="Calibri"/></font></fonts>
+<fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFE8EBF0"/><bgColor indexed="64"/></patternFill></fill></fills>
+<borders count="3"><border><left/><right/><top/><bottom/><diagonal/></border><border><left/><right/><top/><bottom style="medium"><color rgb="FF999999"/></bottom><diagonal/></border><border><left style="thin"><color rgb="FFD9DCE1"/></left><right style="thin"><color rgb="FFD9DCE1"/></right><top style="thin"><color rgb="FFD9DCE1"/></top><bottom style="thin"><color rgb="FFD9DCE1"/></bottom><diagonal/></border></borders>
+<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+<cellXfs count="10">
+<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
+<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/>
+<xf numFmtId="0" fontId="2" fillId="0" borderId="0" xfId="0" applyFont="1"/>
+<xf numFmtId="0" fontId="3" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center" wrapText="1"/></xf>
+<xf numFmtId="164" fontId="0" fillId="0" borderId="2" xfId="0" applyNumberFormat="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center"/></xf>
+<xf numFmtId="165" fontId="4" fillId="2" borderId="2" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" textRotation="90"/></xf>
+<xf numFmtId="0" fontId="0" fillId="0" borderId="2" xfId="0" applyBorder="1" applyAlignment="1"><alignment horizontal="center"/></xf>
+<xf numFmtId="0" fontId="3" fillId="0" borderId="0" xfId="0" applyFont="1"/>
+<xf numFmtId="0" fontId="0" fillId="0" borderId="2" xfId="0" applyBorder="1"/>
+<xf numFmtId="0" fontId="0" fillId="0" borderId="2" xfId="0" applyBorder="1" applyAlignment="1"><alignment horizontal="center"/></xf>
+</cellXfs>
+<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
+<dxfs count="${dxfs.length}">${dxfs.join("")}</dxfs></styleSheet>`;
+  // Stilindizes: 7 = Monatsbeschriftung (fett, ohne Rahmen), 8 = Text, 9 = zentriert; Fettdruck der Namen -> 7 mit Rahmen nicht nötig
+  const REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+  return [
+    {name:"[Content_Types].xml", data:`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>`},
+    {name:"_rels/.rels", data:`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/officeDocument" Target="xl/workbook.xml"/></Relationships>`},
+    {name:"xl/workbook.xml", data:`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook ${NS} xmlns:r="${REL}"><sheets><sheet name="Projektplan" sheetId="1" r:id="rId1"/></sheets><calcPr calcId="191029" fullCalcOnLoad="1"/></workbook>`},
+    {name:"xl/_rels/workbook.xml.rels", data:`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="${REL}/styles" Target="styles.xml"/></Relationships>`},
+    {name:"xl/styles.xml", data:styles},
+    {name:"xl/worksheets/sheet1.xml", data:sheet}
+  ];
+}
+$("bXlsx").onclick = () => { try { download(zip(buildXlsxFiles(plan)), baseName() + ".xlsx"); toast("Excel-Datei erstellt"); } catch(e) { console.error(e); alert("Excel-Export fehlgeschlagen: " + e.message); } };
 
 renderAll();
 </script>
